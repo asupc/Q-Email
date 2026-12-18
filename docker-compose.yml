@@ -1,0 +1,19 @@
+services:
+  q-email-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: q-email-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./server-data:/data
+    ports:
+      # 生产环境建议仅绑定 127.0.0.1:8787:8787，前置 Caddy / Nginx 提供 HTTPS
+      - "127.0.0.1:8787:8787"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp

@@ -1,0 +1,26 @@
+[package]
+name = "q-email-server"
+version = "0.1.0"
+edition = "2021"
+description = "Self-hosted single-owner backend server for Q-Email (Web, Windows & Android clients)"
+
+[dependencies]
+q-email-core = { path = "../q-email-core" }
+axum = { version = "0.7", features = ["ws"] }
+tower-http = { version = "0.5", features = ["cors", "fs", "set-header", "limit"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+aes-gcm = "0.10"
+argon2 = "0.5"
+rand = "0.8"
+subtle = "2.6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"

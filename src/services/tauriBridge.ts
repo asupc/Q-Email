@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_PROVIDERS } from "../data/providers";
+import { isRemoteModeActive, remoteMailApi } from "./remoteApi";
 import type {
   Account,
   AttachmentBlob,
@@ -145,7 +146,7 @@ let previewRules: MailRule[] = [
 
 let previewOutbox: OutboxItem[] = [];
 
-export const mailApi = {
+const localMailApi = {
   async listProviders(): Promise<ProviderPreset[]> {
     if (isTauriRuntime()) {
       return invoke<ProviderPreset[]>("list_providers");
@@ -700,3 +701,32 @@ ${m.bodyText}
     return () => {};
   },
 };
+
+export const mailApi: typeof localMailApi = new Proxy(localMailApi, {
+  get(target, prop, receiver) {
+    if (isRemoteModeActive()) {
+      if (prop === "saveAttachmentToDisk") {
+        return async (messageId: string, filename: string): Promise<string> => {
+          const url = remoteMailApi.getAttachmentDownloadUrl(messageId, filename);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return filename;
+        };
+      }
+      if (prop === "onSyncProgress") {
+        return remoteMailApi.onSyncProgressEvent;
+      }
+      if (prop === "startIdleWatch") {
+        return async () => true;
+      }
+      if (prop in remoteMailApi) {
+        return (remoteMailApi as Record<PropertyKey, unknown>)[prop];
+      }
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});

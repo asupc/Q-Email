@@ -3,6 +3,7 @@ import {
   Archive,
   CheckCheck,
   Clock,
+  Cloud,
   FileText,
   Filter,
   History,
@@ -39,6 +40,8 @@ import {
 import { ComposeModal } from "./components/ComposeModal";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
+import { ServerLoginModal } from "./components/ServerLoginModal";
+import { getRemoteSession, isTauriDesktop, probeServerHealth } from "./services/remoteApi";
 import { mailApi } from "./services/tauriBridge";
 import type {
   Account,
@@ -116,6 +119,9 @@ export default function App() {
   const [composeTarget, setComposeTarget] = useState<EmailMessage | null>(null);
   const [showRules, setShowRules] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
+  const [showServerLogin, setShowServerLogin] = useState(false);
+  const [mandatoryServerLogin, setMandatoryServerLogin] = useState(false);
+  const [remoteSession, setRemoteSession] = useState(() => getRemoteSession());
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
@@ -129,6 +135,26 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("q-email-view-mode", viewMode);
   }, [viewMode]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      setRemoteSession(null);
+      setShowServerLogin(true);
+      if (!isTauriDesktop()) setMandatoryServerLogin(true);
+    };
+    window.addEventListener("q-email:auth-expired", onExpired);
+    if (!isTauriDesktop() && !getRemoteSession()) {
+      void probeServerHealth(window.location.origin)
+        .then((info) => {
+          if (info.status === "ok") {
+            setMandatoryServerLogin(true);
+            setShowServerLogin(true);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => window.removeEventListener("q-email:auth-expired", onExpired);
+  }, []);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -711,6 +737,24 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setShowServerLogin(true)}
+            title={
+              remoteSession
+                ? `已连接私有服务器：${remoteSession.serverUrl}`
+                : "连接个人自托管服务器（多端同步）"
+            }
+            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+              remoteSession
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            }`}
+          >
+            <Cloud className="h-3.5 w-3.5" />
+            {remoteSession ? "云端已连" : "服务器"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowRules(true)}
             title="本地自动过滤规则"
             className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
@@ -1233,6 +1277,19 @@ export default function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {showServerLogin && (
+        <ServerLoginModal
+          mandatory={mandatoryServerLogin}
+          onClose={() => setShowServerLogin(false)}
+          onAuthChanged={() => {
+            const next = getRemoteSession();
+            setRemoteSession(next);
+            setMandatoryServerLogin(false);
+            window.location.reload();
+          }}
+        />
+      )}
 
       {showAccountSettings && (
         <AccountSettingsModal
