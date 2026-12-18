@@ -8,7 +8,9 @@ import {
   History,
   Inbox,
   Layers,
+  List,
   Lock,
+  MessageSquare,
   Moon,
   Paperclip,
   PanelBottom,
@@ -28,6 +30,12 @@ import {
 } from "lucide-react";
 import { AccountSettingsModal } from "./components/AccountSettingsModal";
 import { AddAccountModal } from "./components/AddAccountModal";
+import {
+  ChatConversationPane,
+  buildContactConversations,
+  isOutgoingMessage,
+  type ContactConversation,
+} from "./components/ChatConversationPane";
 import { ComposeModal } from "./components/ComposeModal";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
@@ -85,6 +93,11 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(
     () => localStorage.getItem("q-email-theme") === "dark"
   );
+  const [viewMode, setViewMode] = useState<"list" | "chat">(
+    () => (localStorage.getItem("q-email-view-mode") as "list" | "chat") || "list"
+  );
+  const [chatMessages, setChatMessages] = useState<EmailMessage[]>([]);
+  const [selectedPeerEmail, setSelectedPeerEmail] = useState<string | null>(null);
   const [splitLayout, setSplitLayout] = useState<"right" | "bottom">(
     () => (localStorage.getItem("q-email-layout") as "right" | "bottom") || "right"
   );
@@ -112,6 +125,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("q-email-layout", splitLayout);
   }, [splitLayout]);
+
+  useEffect(() => {
+    localStorage.setItem("q-email-view-mode", viewMode);
+  }, [viewMode]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -148,6 +165,25 @@ export default function App() {
     });
   }, [messages, filterMode, pinnedIds]);
 
+  const contactConversations = useMemo(
+    () =>
+      buildContactConversations(
+        chatMessages,
+        accountMap,
+        filterMode,
+        searchQuery
+      ),
+    [chatMessages, accountMap, filterMode, searchQuery]
+  );
+
+  const activeConversation = useMemo(
+    () =>
+      contactConversations.find((c) => c.peerEmail === selectedPeerEmail) ??
+      contactConversations[0] ??
+      null,
+    [contactConversations, selectedPeerEmail]
+  );
+
   const refreshCountsAndPins = useCallback(async (accId: string | null) => {
     try {
       const [counts, pins] = await Promise.all([
@@ -182,10 +218,37 @@ export default function App() {
       } else if (list.length === 0) {
         setSelectedMessageId(null);
       }
+      if (viewMode === "chat") {
+        const [inboxList, sentList] = await Promise.all([
+          mailApi.listMessages(accId, "inbox"),
+          mailApi.listMessages(accId, "sent"),
+        ]);
+        const merged = new Map<string, EmailMessage>();
+        for (const m of [...inboxList, ...sentList]) merged.set(m.id, m);
+        setChatMessages(Array.from(merged.values()));
+      }
       await refreshCountsAndPins(accId);
     },
-    [selectedMessageId, refreshCountsAndPins]
+    [selectedMessageId, refreshCountsAndPins, viewMode]
   );
+
+  useEffect(() => {
+    if (viewMode !== "chat") return;
+    let cancelled = false;
+    (async () => {
+      const [inboxList, sentList] = await Promise.all([
+        mailApi.listMessages(selectedAccountId, "inbox"),
+        mailApi.listMessages(selectedAccountId, "sent"),
+      ]);
+      if (cancelled) return;
+      const merged = new Map<string, EmailMessage>();
+      for (const m of [...inboxList, ...sentList]) merged.set(m.id, m);
+      setChatMessages(Array.from(merged.values()));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, selectedAccountId]);
 
   useEffect(() => {
     if (
@@ -308,6 +371,28 @@ export default function App() {
     () => visibleMessages.find((m) => m.id === selectedMessageId) ?? null,
     [visibleMessages, selectedMessageId]
   );
+
+  const handleMarkConversationRead = async (conv: ContactConversation) => {
+    const unreadIds = conv.messages
+      .filter((m) => !isOutgoingMessage(m, accountMap) && !m.isRead)
+      .map((m) => m.id);
+    if (unreadIds.length === 0) return;
+    await mailApi.batchSetRead(unreadIds, true);
+    setChatMessages((prev) =>
+      prev.map((m) => (unreadIds.includes(m.id) ? { ...m, isRead: true } : m))
+    );
+    setMessages((prev) =>
+      prev.map((m) => (unreadIds.includes(m.id) ? { ...m, isRead: true } : m))
+    );
+    await refreshCountsAndPins(selectedAccountId);
+  };
+
+  const handleSelectConversation = async (conv: ContactConversation) => {
+    setSelectedPeerEmail(conv.peerEmail);
+    if (conv.unreadCount > 0) {
+      await handleMarkConversationRead(conv);
+    }
+  };
 
   const openCompose = (mode: ComposeMode, msg: EmailMessage | null = null) => {
     setComposeMode(mode);
@@ -486,6 +571,7 @@ export default function App() {
   const handleToggleStar = async (msg: EmailMessage) => {
     const next = await mailApi.toggleMessageStar(msg.id);
     setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
+    setChatMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
   };
 
   const handleTogglePin = async (msg: EmailMessage) => {
@@ -815,11 +901,44 @@ export default function App() {
           >
             <div className="flex flex-col gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {searchQuery.trim()
-                    ? `搜索 (${visibleMessages.length})`
-                    : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${visibleMessages.length})`}
-                </span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {viewMode === "chat"
+                      ? `会话 (${contactConversations.length})`
+                      : searchQuery.trim()
+                        ? `搜索 (${visibleMessages.length})`
+                        : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${visibleMessages.length})`}
+                  </span>
+                  <div
+                    className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+                    title="切换邮件展示形态"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("list")}
+                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                        viewMode === "list"
+                          ? "bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400"
+                          : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <List className="h-3 w-3" />
+                      列表
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("chat")}
+                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                        viewMode === "chat"
+                          ? "bg-white text-blue-600 shadow-sm dark:bg-slate-900 dark:text-blue-400"
+                          : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      会话
+                    </button>
+                  </div>
+                </div>
                 <div className="flex items-center gap-1 text-[11px]">
                   {(
                     [
@@ -876,7 +995,71 @@ export default function App() {
             </div>
 
             <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80">
-              {visibleMessages.length === 0 ? (
+              {viewMode === "chat" ? (
+                contactConversations.length === 0 ? (
+                  <div className="px-4 py-12 text-center text-xs text-slate-400">
+                    暂无联系人会话
+                  </div>
+                ) : (
+                  contactConversations.map((conv) => {
+                    const active = activeConversation?.peerEmail === conv.peerEmail;
+                    return (
+                      <button
+                        key={conv.peerEmail}
+                        type="button"
+                        onClick={() => void handleSelectConversation(conv)}
+                        className={`flex w-full items-center gap-2.5 px-3.5 py-3 text-left transition ${
+                          active
+                            ? "bg-blue-50/90 dark:bg-blue-950/40"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        }`}
+                      >
+                        <div className="relative shrink-0">
+                          <div
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
+                            style={{ backgroundColor: conv.avatarColor }}
+                          >
+                            {conv.displayName.slice(0, 1).toUpperCase()}
+                          </div>
+                          {conv.unreadCount > 0 && (
+                            <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[9.5px] font-bold text-white ring-2 ring-white dark:ring-slate-900">
+                              {conv.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`truncate text-xs ${
+                                conv.unreadCount > 0
+                                  ? "font-bold text-slate-950 dark:text-white"
+                                  : "font-semibold text-slate-800 dark:text-slate-200"
+                              }`}
+                            >
+                              {conv.displayName}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10.5px] text-slate-400">
+                              {new Date(conv.lastMessage.dateIso).toLocaleDateString("zh-CN", {
+                                month: "numeric",
+                                day: "numeric",
+                              })}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {isOutgoingMessage(conv.lastMessage, accountMap) ? "我：" : ""}
+                              {conv.lastMessage.subject || conv.lastMessage.snippet}
+                            </p>
+                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                              {conv.messages.length}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )
+              ) : visibleMessages.length === 0 ? (
                 <div className="px-4 py-12 text-center text-xs text-slate-400">
                   当前视图暂无邮件
                 </div>
@@ -967,20 +1150,31 @@ export default function App() {
             />
           )}
 
-          <ReadingPane
-            message={activeMessage}
-            account={activeMessage ? accountMap.get(activeMessage.accountId) : undefined}
-            isPinned={activeMessage ? pinnedIds.has(activeMessage.id) : false}
-            onReply={(msg) => openCompose("reply", msg)}
-            onReplyAll={(msg) => openCompose("reply_all", msg)}
-            onForward={(msg) => openCompose("forward", msg)}
-            onEditDraft={(msg) => openCompose("draft", msg)}
-            onToggleStar={(msg) => void handleToggleStar(msg)}
-            onToggleRead={(msg) => void handleToggleRead(msg)}
-            onTogglePin={(msg) => void handleTogglePin(msg)}
-            onSnooze={(msg, h) => void handleSnooze(msg, h)}
-            onDelete={(msg) => void handleDelete(msg)}
-          />
+          {viewMode === "chat" ? (
+            <ChatConversationPane
+              conversation={activeConversation}
+              accountMap={accountMap}
+              onSendQuickReply={handleSend}
+              onOpenFullCompose={(msg) => openCompose("reply", msg)}
+              onMarkConversationRead={handleMarkConversationRead}
+              onToggleStar={(msg) => void handleToggleStar(msg)}
+            />
+          ) : (
+            <ReadingPane
+              message={activeMessage}
+              account={activeMessage ? accountMap.get(activeMessage.accountId) : undefined}
+              isPinned={activeMessage ? pinnedIds.has(activeMessage.id) : false}
+              onReply={(msg) => openCompose("reply", msg)}
+              onReplyAll={(msg) => openCompose("reply_all", msg)}
+              onForward={(msg) => openCompose("forward", msg)}
+              onEditDraft={(msg) => openCompose("draft", msg)}
+              onToggleStar={(msg) => void handleToggleStar(msg)}
+              onToggleRead={(msg) => void handleToggleRead(msg)}
+              onTogglePin={(msg) => void handleTogglePin(msg)}
+              onSnooze={(msg, h) => void handleSnooze(msg, h)}
+              onDelete={(msg) => void handleDelete(msg)}
+            />
+          )}
         </div>
       </div>
 
