@@ -10,6 +10,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use mail_parser::{MessageParser, MimeHeaders};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -33,7 +34,55 @@ pub struct ParsedEmailBundle {
     pub attachments: Vec<ExtractedAttachment>,
 }
 
-/// 构建纯 Rustls TLS 连接器（内置 Mozilla 根证书，零 OpenSSL 依赖）
+/// 剥离中英文回复/转发前缀（Re:/Fwd:/回复:/转发:），用于无 References 头时的会话归并
+pub fn normalize_subject_for_thread(subject: &str) -> String {
+    let mut s = subject.trim().to_string();
+    loop {
+        let lower = s.to_lowercase();
+        let stripped = if lower.starts_with("re:") {
+            Some(s[3..].trim_start())
+        } else if lower.starts_with("fwd:") {
+            Some(s[4..].trim_start())
+        } else if lower.starts_with("fw:") {
+            Some(s[3..].trim_start())
+        } else if s.starts_with("回复:") || s.starts_with("回复：") {
+            Some(s.trim_start_matches("回复:").trim_start_matches("回复：").trim_start())
+        } else if s.starts_with("转发:") || s.starts_with("转发：") {
+            Some(s.trim_start_matches("转发:").trim_start_matches("转发：").trim_start())
+        } else {
+            None
+        };
+        match stripped {
+            Some(next) if next.len() < s.len() => s = next.to_string(),
+            _ => break,
+        }
+    }
+    s.to_lowercase()
+}
+
+fn compute_thread_id(
+    references_root: Option<&str>,
+    in_reply_to: Option<&str>,
+    message_id: Option<&str>,
+    subject: &str,
+) -> String {
+    if let Some(root) = references_root.filter(|s| !s.trim().is_empty()) {
+        return format!("ref:{}", root.trim());
+    }
+    if let Some(reply) = in_reply_to.filter(|s| !s.trim().is_empty()) {
+        return format!("ref:{}", reply.trim());
+    }
+    let norm = normalize_subject_for_thread(subject);
+    if !norm.is_empty() && norm != "(无主题)" {
+        let hash = Sha256::digest(norm.as_bytes());
+        return format!("subj:{:x}", hash)[..21].to_string();
+    }
+    if let Some(mid) = message_id {
+        return format!("ref:{}", mid.trim());
+    }
+    format!("solo:{}", Uuid::new_v4())
+}
+
 fn build_tls_connector() -> TlsConnector {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -124,11 +173,10 @@ impl ImapSession {
             }
         }
 
-        // 网易 163/126/yeah.net 强制要求 RFC 2971 IMAP ID
         if account.requires_imap_id {
             let _ = self
                 .command(
-                    r#"ID ("name" "Q-Email" "version" "0.2.0" "vendor" "Q-Email" "contact" "dev@q-email.local")"#,
+                    r#"ID ("name" "Q-Email" "version" "0.3.0" "vendor" "Q-Email" "contact" "dev@q-email.local")"#,
                 )
                 .await;
         }
@@ -172,7 +220,6 @@ impl ImapSession {
         Ok(bundles)
     }
 
-    /// RFC 2177 IMAP IDLE：进入长连接等待新邮件推送（`* N EXISTS`）或超时退出
     async fn idle_once(&mut self, wait_secs: u64) -> Result<IdleNotification> {
         self.command("SELECT INBOX").await?;
         self.tag_seq += 1;
@@ -210,7 +257,6 @@ impl ImapSession {
             result = inner?;
         }
 
-        // 退出 IDLE 模式
         self.writer.write_all(b"DONE\r\n").await?;
         self.writer.flush().await?;
         loop {
@@ -255,7 +301,6 @@ fn extract_uid(meta: &str) -> Option<i64> {
         .ok()
 }
 
-/// 解析多编码 MIME 报文并提取真实附件字节
 pub fn parse_raw_mime_with_attachments(
     account: &Account,
     uid: i64,
@@ -339,9 +384,17 @@ pub fn parse_raw_mime_with_attachments(
             .unwrap_or_else(|| Utc::now().to_rfc3339());
 
         let message_id_header = parsed.message_id().map(|s| s.to_string());
-        let thread_id = message_id_header
-            .clone()
-            .unwrap_or_else(|| format!("{}-{}", account.id, uid));
+        let references_root = parsed
+            .references()
+            .as_text_list()
+            .and_then(|list| list.first().map(|s| s.to_string()));
+        let in_reply_to = parsed.in_reply_to().as_text();
+        let thread_id = compute_thread_id(
+            references_root.as_deref(),
+            in_reply_to,
+            message_id_header.as_deref(),
+            &subject,
+        );
 
         return ParsedEmailBundle {
             message: EmailMessage {
@@ -415,7 +468,6 @@ pub async fn sync_inbox_with_attachments(
     Ok(bundles)
 }
 
-/// 单轮 IMAP IDLE 推送监听（默认 25 秒心跳，便于上层循环与断线重连）
 pub async fn idle_wait_once(
     account: &Account,
     secret: &str,
@@ -428,7 +480,6 @@ pub async fn idle_wait_once(
     Ok(note)
 }
 
-/// 通过 lettre 异步 SMTP 发送邮件（支持纯文本、HTML 富文本与多附件）
 pub async fn send_smtp_email(
     account: &Account,
     secret: &str,
@@ -565,6 +616,28 @@ mod tests {
         assert_eq!(bundle.attachments.len(), 1);
         assert_eq!(bundle.attachments[0].filename, "note.txt");
         assert_eq!(bundle.attachments[0].bytes, b"Q-Email Phase 2 Attachment!");
+    }
+
+    #[test]
+    fn normalizes_chinese_and_english_reply_subjects() {
+        assert_eq!(
+            normalize_subject_for_thread("Re: 回复：Fwd: Q4 预算评审"),
+            "q4 预算评审"
+        );
+        let t1 = compute_thread_id(None, None, None, "Q4 预算评审");
+        let t2 = compute_thread_id(None, None, None, "回复: Q4 预算评审");
+        assert_eq!(t1, t2);
+    }
+
+    #[test]
+    fn groups_by_references_root_header() {
+        let t = compute_thread_id(
+            Some("root-123@company.com"),
+            Some("mid-456@company.com"),
+            Some("mid-789@company.com"),
+            "Re: Anything",
+        );
+        assert_eq!(t, "ref:root-123@company.com");
     }
 
     #[test]

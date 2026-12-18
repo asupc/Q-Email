@@ -11,14 +11,15 @@ use q_email_core::mail_client::{
     idle_wait_once, send_smtp_email, sync_inbox_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
-    Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, NewAccountInput,
-    OAuthTokenSet, ProviderPreset, SendMailRequest, SyncReport,
+    Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
+    NewAccountInput, NewRuleInput, OAuthTokenSet, ProviderPreset, SendMailRequest, SyncReport,
 };
 use q_email_core::oauth::{
     bind_loopback_listener, build_authorize_url, exchange_code_for_token, generate_pkce,
     is_token_expiring_soon, refresh_access_token, wait_for_oauth_callback,
 };
 use q_email_core::providers::{builtin_providers, detect_provider_by_email};
+use q_email_core::rules::apply_rules_to_message;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
@@ -49,7 +50,6 @@ fn open_system_browser(url: &str) -> Result<(), String> {
         })
 }
 
-/// 解析账号有效秘钥：若为 OAuth2 JSON 令牌集且即将过期，则自动使用 Refresh Token 静默刷新并回写凭据库
 async fn resolve_valid_secret(
     creds: &CredentialStore,
     account: &Account,
@@ -175,6 +175,17 @@ fn list_messages(
 }
 
 #[tauri::command]
+fn list_thread_messages(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Vec<EmailMessage>, String> {
+    state
+        .db
+        .list_thread_messages(&thread_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn search_messages(
     state: State<'_, AppState>,
     query: String,
@@ -210,11 +221,13 @@ async fn sync_account(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "账号不存在".to_string())?;
     let secret = resolve_valid_secret(&state.creds, &account).await?;
+    let rules = state.db.list_rules().unwrap_or_default();
     let bundles = sync_inbox_with_attachments(&account, &secret, limit.unwrap_or(30))
         .await
         .map_err(|e| e.to_string())?;
     let count = bundles.len();
-    for bundle in bundles {
+    for mut bundle in bundles {
+        let _ = apply_rules_to_message(&mut bundle.message, &rules);
         let msg_id = state
             .db
             .upsert_message(&bundle.message)
@@ -291,6 +304,18 @@ fn set_message_read(
 }
 
 #[tauri::command]
+fn batch_set_read(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+    is_read: bool,
+) -> Result<usize, String> {
+    state
+        .db
+        .batch_set_read(&message_ids, is_read)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn toggle_message_star(state: State<'_, AppState>, message_id: String) -> Result<bool, String> {
     state
         .db
@@ -306,7 +331,37 @@ fn delete_message(state: State<'_, AppState>, message_id: String) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-/// 完整 OAuth 2.0 (PKCE) 浏览器授权流：启动本地 Loopback -> 唤起系统浏览器 -> 等待回调 -> 换取令牌集 JSON
+#[tauri::command]
+fn batch_delete_messages(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+) -> Result<usize, String> {
+    state
+        .db
+        .batch_move_to_trash(&message_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_rules(state: State<'_, AppState>) -> Result<Vec<MailRule>, String> {
+    state.db.list_rules().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_rule(state: State<'_, AppState>, input: NewRuleInput) -> Result<MailRule, String> {
+    state.db.insert_rule(&input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_rule(state: State<'_, AppState>, rule_id: String) -> Result<bool, String> {
+    state.db.toggle_rule(&rule_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
+    state.db.delete_rule(&rule_id).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn start_oauth_login(
     provider_id: String,
@@ -354,7 +409,6 @@ async fn start_oauth_login(
     serde_json::to_string(&token_set).map_err(|e| e.to_string())
 }
 
-/// 启动后台 IMAP IDLE 实时推送监听任务，收到新邮件时自动触发 `mail:new-message` 前端事件
 #[tauri::command]
 async fn start_idle_watch(
     app: AppHandle,
@@ -439,13 +493,20 @@ pub fn run() {
             delete_account,
             list_folders,
             list_messages,
+            list_thread_messages,
             search_messages,
             get_attachment_blob,
             sync_account,
             send_email,
             set_message_read,
+            batch_set_read,
             toggle_message_star,
             delete_message,
+            batch_delete_messages,
+            list_rules,
+            add_rule,
+            toggle_rule,
+            delete_rule,
             start_oauth_login,
             start_idle_watch
         ])

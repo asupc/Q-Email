@@ -105,3 +105,22 @@ export interface SyncReport {
   fetchedCount: number;
   syncedAt: string;
 }
+
+export type RuleField = "from" | "subject" | "body";
+export type RuleAction = "mark_read" | "star" | "move_trash";
+
+export interface MailRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchField: RuleField;
+  contains: string;
+  action: RuleAction;
+}
+
+export interface NewRuleInput {
+  name: string;
+  matchField: RuleField;
+  contains: string;
+  action: RuleAction;
+}

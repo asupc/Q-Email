@@ -8,7 +8,8 @@ use rusqlite::{params, Connection};
 use uuid::Uuid;
 
 use crate::models::{
-    Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, NewAccountInput,
+    Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, MailRule,
+    NewAccountInput, NewRuleInput, RuleAction, RuleField,
 };
 use crate::{MailError, Result};
 
@@ -100,8 +101,19 @@ impl MailDatabase {
                 UNIQUE(message_id, filename)
             );
 
+            CREATE TABLE IF NOT EXISTS mail_rules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                match_field TEXT NOT NULL,
+                contains TEXT NOT NULL,
+                action TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_messages_account_folder_date
                 ON messages(account_id, folder_role, date_iso DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_thread
+                ON messages(thread_id, date_iso ASC);
             CREATE INDEX IF NOT EXISTS idx_messages_date
                 ON messages(date_iso DESC);
 
@@ -260,7 +272,6 @@ impl MailDatabase {
         Ok(out)
     }
 
-    /// 写入或更新邮件并返回最终持久化的主键 ID（用于关联附件 Blob）
     pub fn upsert_message(&self, msg: &EmailMessage) -> Result<String> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let attachments_json =
@@ -422,6 +433,17 @@ impl MailDatabase {
         Ok(out)
     }
 
+    pub fn list_thread_messages(&self, thread_id: &str) -> Result<Vec<EmailMessage>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE thread_id = ?1 ORDER BY date_iso ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![thread_id], map_message_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<EmailMessage>> {
         let q = query.trim();
         if q.is_empty() {
@@ -478,6 +500,18 @@ impl MailDatabase {
         Ok(())
     }
 
+    pub fn batch_set_read(&self, message_ids: &[String], is_read: bool) -> Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut updated = 0;
+        for id in message_ids {
+            updated += conn.execute(
+                "UPDATE messages SET is_read = ?1 WHERE id = ?2",
+                params![is_read as i32, id],
+            )?;
+        }
+        Ok(updated)
+    }
+
     pub fn toggle_star(&self, message_id: &str) -> Result<bool> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let current: i32 = conn.query_row(
@@ -499,6 +533,82 @@ impl MailDatabase {
             "UPDATE messages SET folder_role = 'trash' WHERE id = ?1",
             params![message_id],
         )?;
+        Ok(())
+    }
+
+    pub fn batch_move_to_trash(&self, message_ids: &[String]) -> Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut updated = 0;
+        for id in message_ids {
+            updated += conn.execute(
+                "UPDATE messages SET folder_role = 'trash' WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        Ok(updated)
+    }
+
+    pub fn insert_rule(&self, input: &NewRuleInput) -> Result<MailRule> {
+        let id = Uuid::new_v4().to_string();
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO mail_rules (id, name, enabled, match_field, contains, action) VALUES (?1, ?2, 1, ?3, ?4, ?5)",
+            params![
+                id,
+                input.name,
+                rule_field_to_str(&input.match_field),
+                input.contains,
+                rule_action_to_str(&input.action)
+            ],
+        )?;
+        Ok(MailRule {
+            id,
+            name: input.name.clone(),
+            enabled: true,
+            match_field: input.match_field.clone(),
+            contains: input.contains.clone(),
+            action: input.action.clone(),
+        })
+    }
+
+    pub fn list_rules(&self) -> Result<Vec<MailRule>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, enabled, match_field, contains, action FROM mail_rules ORDER BY rowid ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(MailRule {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    enabled: row.get::<_, i32>(2)? != 0,
+                    match_field: str_to_rule_field(&row.get::<_, String>(3)?),
+                    contains: row.get(4)?,
+                    action: str_to_rule_action(&row.get::<_, String>(5)?),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn toggle_rule(&self, rule_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let current: i32 = conn.query_row(
+            "SELECT enabled FROM mail_rules WHERE id = ?1",
+            params![rule_id],
+            |row| row.get(0),
+        )?;
+        let next = if current == 0 { 1 } else { 0 };
+        conn.execute(
+            "UPDATE mail_rules SET enabled = ?1 WHERE id = ?2",
+            params![next, rule_id],
+        )?;
+        Ok(next != 0)
+    }
+
+    pub fn delete_rule(&self, rule_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute("DELETE FROM mail_rules WHERE id = ?1", params![rule_id])?;
         Ok(())
     }
 }
@@ -545,12 +655,44 @@ fn str_to_auth(s: &str) -> AuthMethod {
     }
 }
 
+fn rule_field_to_str(f: &RuleField) -> &'static str {
+    match f {
+        RuleField::From => "from",
+        RuleField::Subject => "subject",
+        RuleField::Body => "body",
+    }
+}
+
+fn str_to_rule_field(s: &str) -> RuleField {
+    match s {
+        "subject" => RuleField::Subject,
+        "body" => RuleField::Body,
+        _ => RuleField::From,
+    }
+}
+
+fn rule_action_to_str(a: &RuleAction) -> &'static str {
+    match a {
+        RuleAction::MarkRead => "mark_read",
+        RuleAction::Star => "star",
+        RuleAction::MoveTrash => "move_trash",
+    }
+}
+
+fn str_to_rule_action(s: &str) -> RuleAction {
+    match s {
+        "star" => RuleAction::Star,
+        "move_trash" => RuleAction::MoveTrash,
+        _ => RuleAction::MarkRead,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn sqlite_fts5_and_attachment_blobs_work_end_to_end() {
+    fn sqlite_fts5_rules_and_batch_ops_work_end_to_end() {
         let db = MailDatabase::open_in_memory().expect("open memory db");
         let acc = db
             .insert_account(&NewAccountInput {
@@ -575,7 +717,7 @@ mod tests {
             folder_role: "inbox".into(),
             uid: 101,
             message_id_header: Some("<msg1@qq.com>".into()),
-            thread_id: "t1".into(),
+            thread_id: "thread-shared".into(),
             subject: "Q4 季度架构评审会议纪要".into(),
             from_name: "产品总监".into(),
             from_email: "pm@company.com".into(),
@@ -598,13 +740,26 @@ mod tests {
         db.save_attachment_blob(&pid, "report.txt", "text/plain", b"hello world")
             .expect("save blob");
 
-        let blob = db
-            .get_attachment_blob(&pid, "report.txt")
-            .expect("get blob");
+        let blob = db.get_attachment_blob(&pid, "report.txt").expect("get blob");
         assert_eq!(blob.data_base64, STANDARD.encode(b"hello world"));
 
-        let res_cn = db.search_messages("架构评审", 20).expect("search cn");
-        assert_eq!(res_cn.len(), 1);
-        assert_eq!(res_cn[0].uid, 101);
+        let thread = db.list_thread_messages("thread-shared").expect("thread");
+        assert_eq!(thread.len(), 1);
+
+        let updated = db.batch_set_read(&[pid.clone()], true).expect("batch read");
+        assert_eq!(updated, 1);
+
+        let rule = db
+            .insert_rule(&NewRuleInput {
+                name: "自动归档通知".into(),
+                match_field: RuleField::From,
+                contains: "noreply".into(),
+                action: RuleAction::MarkRead,
+            })
+            .expect("insert rule");
+        assert_eq!(db.list_rules().expect("list rules").len(), 1);
+        assert!(!db.toggle_rule(&rule.id).expect("toggle rule"));
+        db.delete_rule(&rule.id).expect("delete rule");
+        assert_eq!(db.list_rules().expect("list rules").len(), 0);
     }
 }

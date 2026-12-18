@@ -162,3 +162,39 @@ pub enum IdleNotification {
     NewMail { exists: usize },
     Timeout,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleField {
+    From,
+    Subject,
+    Body,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleAction {
+    MarkRead,
+    Star,
+    MoveTrash,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub match_field: RuleField,
+    pub contains: String,
+    pub action: RuleAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewRuleInput {
+    pub name: String,
+    pub match_field: RuleField,
+    pub contains: String,
+    pub action: RuleAction,
+}

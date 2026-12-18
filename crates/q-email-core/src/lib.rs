@@ -3,6 +3,7 @@ pub mod mail_client;
 pub mod models;
 pub mod oauth;
 pub mod providers;
+pub mod rules;
 
 use thiserror::Error;
 

@@ -5,7 +5,9 @@ import type {
   Account,
   AttachmentBlob,
   EmailMessage,
+  MailRule,
   NewAccountInput,
+  NewRuleInput,
   ProviderPreset,
   SendMailRequest,
   SyncReport,
@@ -52,22 +54,43 @@ let previewAccounts: Account[] = [
 
 let previewMessages: EmailMessage[] = [
   {
+    id: "msg-welcome-0",
+    accountId: "demo-qq",
+    folderRole: "inbox",
+    uid: 1000,
+    threadId: "t-1001",
+    subject: "Q-Email 阶段三功能确认",
+    fromName: "技术负责人",
+    fromEmail: "lead@q-email.local",
+    toRecipients: "demo@qq.com",
+    ccRecipients: "",
+    snippet: "请确认会话聚合、本地规则引擎与深色模式体验。",
+    bodyText:
+      "阶段三需要完成 RFC 5322 会话聚合、本地自动过滤规则、未读/附件筛选与深浅色主题切换。",
+    bodyHtml: null,
+    dateIso: new Date(Date.now() - 3600_000 * 5).toISOString(),
+    isRead: true,
+    isStarred: false,
+    hasAttachments: false,
+    attachments: [],
+  },
+  {
     id: "msg-welcome-1",
     accountId: "demo-qq",
     folderRole: "inbox",
     uid: 1001,
     threadId: "t-1001",
-    subject: "欢迎使用 Q-Email：阶段二已支持 OAuth2 静默刷新、IDLE 推送与附件收发",
+    subject: "Re: Q-Email 阶段三功能确认",
     fromName: "Q-Email 工程团队",
     fromEmail: "team@q-email.local",
     toRecipients: "demo@qq.com",
     ccRecipients: "",
     snippet:
-      "支持富文本排版、多附件发送、点击下载本地缓存附件及 IMAP IDLE 实时到达推送。",
+      "已全部落地：支持会话历史展开、批量已读/删除、深浅色主题与本地自动过滤规则。",
     bodyText:
-      "欢迎使用 Q-Email 阶段二版本！\n\n新增核心能力：\n1. OAuth 2.0 PKCE 浏览器一键授权 + Refresh Token 自动静默刷新；\n2. 后台 IMAP IDLE 实时推送监听，新邮件到达秒级刷新；\n3. 富文本写信编辑器与多附件发送；\n4. 附件二进制缓存与一键下载。",
+      "阶段三已全部落地！\n\n新增特性：\n1. 自动按 References / In-Reply-To 与归一化主题聚合历史会话；\n2. 未读/含附件一键筛选与多选批量操作；\n3. 本地自动过滤规则引擎（同步时自动标记已读、加星标或移入回收站）；\n4. Windows 11 深色/浅色主题一键切换。",
     bodyHtml:
-      "<p>欢迎使用 <strong>Q-Email 阶段二版本</strong>！</p><ul><li>OAuth 2.0 PKCE 浏览器一键授权与自动静默刷新</li><li>后台 <code>IMAP IDLE</code> 实时推送监听</li><li>富文本排版写信与多附件发送/下载</li></ul>",
+      "<p><strong>阶段三已全部落地！</strong></p><ul><li>按 <code>References</code> / <code>In-Reply-To</code> 聚合历史会话</li><li>支持未读/含附件筛选与多选批量操作</li><li>本地自动过滤规则与深浅色主题切换</li></ul>",
     dateIso: new Date().toISOString(),
     isRead: false,
     isStarred: true,
@@ -101,6 +124,17 @@ let previewMessages: EmailMessage[] = [
     isStarred: false,
     hasAttachments: false,
     attachments: [],
+  },
+];
+
+let previewRules: MailRule[] = [
+  {
+    id: "rule-demo-1",
+    name: "紧急告警自动加星",
+    enabled: true,
+    matchField: "subject",
+    contains: "紧急",
+    action: "star",
   },
 ];
 
@@ -170,6 +204,15 @@ export const mailApi = {
       if (folderRole === "starred") return m.isStarred;
       return m.folderRole === folderRole;
     });
+  },
+
+  async listThreadMessages(threadId: string): Promise<EmailMessage[]> {
+    if (isTauriRuntime()) {
+      return invoke<EmailMessage[]>("list_thread_messages", { threadId });
+    }
+    return previewMessages
+      .filter((m) => m.threadId === threadId)
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso));
   },
 
   async searchMessages(query: string): Promise<EmailMessage[]> {
@@ -257,6 +300,17 @@ export const mailApi = {
     );
   },
 
+  async batchSetRead(messageIds: string[], isRead: boolean): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>("batch_set_read", { messageIds, isRead });
+    }
+    const idSet = new Set(messageIds);
+    previewMessages = previewMessages.map((m) =>
+      idSet.has(m.id) ? { ...m, isRead } : m
+    );
+    return messageIds.length;
+  },
+
   async toggleMessageStar(messageId: string): Promise<boolean> {
     if (isTauriRuntime()) {
       return invoke<boolean>("toggle_message_star", { messageId });
@@ -279,6 +333,59 @@ export const mailApi = {
     previewMessages = previewMessages.map((m) =>
       m.id === messageId ? { ...m, folderRole: "trash" } : m
     );
+  },
+
+  async batchDeleteMessages(messageIds: string[]): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>("batch_delete_messages", { messageIds });
+    }
+    const idSet = new Set(messageIds);
+    previewMessages = previewMessages.map((m) =>
+      idSet.has(m.id) ? { ...m, folderRole: "trash" } : m
+    );
+    return messageIds.length;
+  },
+
+  async listRules(): Promise<MailRule[]> {
+    if (isTauriRuntime()) {
+      return invoke<MailRule[]>("list_rules");
+    }
+    return [...previewRules];
+  },
+
+  async addRule(input: NewRuleInput): Promise<MailRule> {
+    if (isTauriRuntime()) {
+      return invoke<MailRule>("add_rule", { input });
+    }
+    const created: MailRule = {
+      id: `rule-${Date.now()}`,
+      enabled: true,
+      ...input,
+    };
+    previewRules = [...previewRules, created];
+    return created;
+  },
+
+  async toggleRule(ruleId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>("toggle_rule", { ruleId });
+    }
+    let next = false;
+    previewRules = previewRules.map((r) => {
+      if (r.id === ruleId) {
+        next = !r.enabled;
+        return { ...r, enabled: next };
+      }
+      return r;
+    });
+    return next;
+  },
+
+  async deleteRule(ruleId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("delete_rule", { ruleId });
+    }
+    previewRules = previewRules.filter((r) => r.id !== ruleId);
   },
 
   async startOAuthLogin(
