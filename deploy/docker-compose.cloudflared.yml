@@ -1,0 +1,19 @@
+# 生产环境叠加配置：Cloudflare Tunnel 零公网端口暴露方案
+# 适用于无公网 IP、家庭宽带/NAS 或希望完全关闭服务器 80/443 入站端口的场景
+# 1. 在 Cloudflare Zero Trust -> Networks -> Tunnels 创建隧道，将公网域名指向 http://q-email-server:8787
+# 2. 将 Tunnel Token 填入 .env 的 CLOUDFLARED_TOKEN
+# 3. 启动：docker compose -f docker-compose.yml -f deploy/docker-compose.cloudflared.yml up -d
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: q-email-cloudflared
+    restart: unless-stopped
+    depends_on:
+      - q-email-server
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARED_TOKEN:?请在 .env 中设置 CLOUDFLARED_TOKEN}
+    security_opt:
+      - no-new-privileges:true
+    read_only: true

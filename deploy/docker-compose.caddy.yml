@@ -1,0 +1,26 @@
+# 生产环境叠加配置：Docker Compose + Caddy 自动 HTTPS
+# 启动方式：docker compose -f docker-compose.yml -f deploy/docker-compose.caddy.yml up -d
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: q-email-caddy
+    restart: unless-stopped
+    depends_on:
+      - q-email-server
+    environment:
+      - Q_EMAIL_DOMAIN=${Q_EMAIL_DOMAIN:?请在 .env 中设置 Q_EMAIL_DOMAIN，例如 mail.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  caddy_data:
+  caddy_config:
