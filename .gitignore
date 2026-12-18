@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+dist/
+
+# Rust / Tauri
+target/
+**/target/
+*.rs.bk
+*.pdb
+
+# Environment & secrets
+.env
+.env.local
+*.local
+*.db
+*.db-wal
+*.db-shm
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

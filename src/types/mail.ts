@@ -1,0 +1,94 @@
+export type AuthMethod = "auth_code" | "oauth2" | "password";
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  domains: string[];
+  accentColor: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  smtpStarttls: boolean;
+  authMethod: AuthMethod;
+  requiresImapId: boolean;
+  oauthAuthUrl?: string | null;
+  oauthTokenUrl?: string | null;
+  oauthScopes: string[];
+  setupHint: string;
+}
+
+export interface Account {
+  id: string;
+  providerId: string;
+  displayName: string;
+  email: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  smtpStarttls: boolean;
+  authMethod: AuthMethod;
+  requiresImapId: boolean;
+  accentColor: string;
+  lastSyncedAt?: string | null;
+  createdAt: string;
+}
+
+export interface NewAccountInput {
+  providerId: string;
+  displayName: string;
+  email: string;
+  secret: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  smtpStarttls: boolean;
+  authMethod: AuthMethod;
+  requiresImapId: boolean;
+  accentColor: string;
+}
+
+export interface AttachmentMeta {
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface EmailMessage {
+  id: string;
+  accountId: string;
+  folderRole: string;
+  uid: number;
+  messageIdHeader?: string | null;
+  threadId: string;
+  subject: string;
+  fromName: string;
+  fromEmail: string;
+  toRecipients: string;
+  ccRecipients: string;
+  snippet: string;
+  bodyText: string;
+  bodyHtml?: string | null;
+  dateIso: string;
+  isRead: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+  attachments: AttachmentMeta[];
+}
+
+export interface SendMailRequest {
+  accountId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyText: string;
+  bodyHtml?: string | null;
+}
+
+export interface SyncReport {
+  accountId: string;
+  fetchedCount: number;
+  syncedAt: string;
+}

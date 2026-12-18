@@ -1,0 +1,23 @@
+[package]
+name = "q-email"
+version = "0.1.0"
+description = "Windows 多平台邮件收发管理客户端"
+authors = ["Q-Email Team"]
+edition = "2021"
+
+[lib]
+name = "q_email_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+keyring = "3"
+q-email-core = { path = "../crates/q-email-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }

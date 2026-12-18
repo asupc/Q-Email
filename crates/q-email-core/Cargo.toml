@@ -1,0 +1,23 @@
+[package]
+name = "q-email-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core multi-platform email engine (IMAP/SMTP, OAuth2 PKCE, SQLite FTS5, MIME parser) for Q-Email"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+mail-parser = "0.9"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "0.26"
