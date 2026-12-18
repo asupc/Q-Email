@@ -520,10 +520,21 @@ async fn start_idle_watch(
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("failed to resolve app data dir");
+            let portable_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .filter(|dir| {
+                    dir.join("portable.flag").exists()
+                        || std::env::var("Q_EMAIL_PORTABLE").ok().as_deref() == Some("1")
+                })
+                .map(|dir| dir.join("data"));
+            let data_dir = match portable_dir {
+                Some(dir) => dir,
+                None => app
+                    .path()
+                    .app_data_dir()
+                    .expect("failed to resolve app data dir"),
+            };
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("q-email.db");
             let db = MailDatabase::open(db_path).expect("failed to open sqlite db");

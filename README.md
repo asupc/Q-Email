@@ -18,9 +18,31 @@
 - **阶段一 · 协议与基础架构**：纯 Rust 核心库 `crates/q-email-core`（零 OpenSSL C 依赖，`rustls` + `bundled rusqlite` + `mail-parser` + `lettre`）、SQLite WAL + FTS5 `trigram` 中英文全文检索、Windows Credential Manager (`keyring`) 凭据隔离、Windows 11 Fluent 四区三栏界面与 `DOMPurify` 安全沙箱。
 - **阶段二 · 实时同步与富媒体**：OAuth 2.0 PKCE 浏览器一键授权与自动令牌刷新、RFC 2177 `IMAP IDLE` 实时推送与状态徽标、SQLite 附件二进制缓存与一键下载、富文本编辑工具栏与多附件 SMTP 发送。
 - **阶段三 · 效率与规则引擎**：RFC 5322 `References` / `In-Reply-To` 与中英文归一化主题会话聚合、本地自动过滤规则引擎（同步时自动标记已读/加星/移入回收站）、未读/附件筛选、多选批量操作与持久化深浅色主题切换。
-- **阶段四 · 离线容错与桌面体验**：离线发件箱队列（SMTP 发送失败自动入队并支持一键重试）、Windows 系统托盘图标与关闭按钮最小化驻留、`IMAP IDLE` 桌面原生新邮件通知、完整 Windows CI 与发布合规指南。
+- **阶段四 · 离线容错与桌面体验**：离线发件箱队列（SMTP 发送失败自动入队并支持一键重试）、Windows 系统托盘图标与关闭按钮最小化驻留、`IMAP IDLE` 桌面原生新邮件通知、支持 `portable.flag` 绿色便携数据目录与一键便携 `.exe` 构建脚本。
 
-## 本地开发与构建
+## Windows 一键构建绿色便携版 (.exe)
+
+仓库内置了包含完整环境检测的一键构建脚本（自动检查 Windows 架构、磁盘空间、Node.js ≥ 18、npm、Rust/Cargo/MSVC Target、Visual Studio C++ Build Tools、WebView2 Runtime）：
+
+```powershell
+# 方式 1：在资源管理器中直接双击根目录脚本
+.\build-portable.bat
+
+# 方式 2：PowerShell 命令行运行（支持 -CheckOnly / -SkipTests / -Clean / -NoZip）
+.\scripts\build-portable.ps1
+.\scripts\build-portable.ps1 -CheckOnly
+
+# 方式 3：通过 npm 脚本执行
+npm run check:env
+npm run build:portable
+```
+
+构建完成后，产物将输出到 `release-portable/`：
+- `Q-Email-v0.1.0-portable-x64.exe`（单文件免安装可执行程序）
+- `Q-Email-v0.1.0-portable-x64/`（含 `portable.flag`，数据自动存储在同目录 `data\q-email.db`）
+- `Q-Email-v0.1.0-portable-x64.zip` 与 `SHA256SUMS.txt`
+
+## 本地开发与验证
 
 ```bash
 # 1. 安装前端依赖
