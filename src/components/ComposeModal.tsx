@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bold,
+  ChevronDown,
   Italic,
   List,
   ListOrdered,
@@ -11,7 +12,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { mailApi } from "../services/tauriBridge";
 import type {
   Account,
@@ -46,7 +46,11 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-function computeInitialTo(mode: ComposeMode, msg?: EmailMessage | null, mailto?: string | null): string {
+function computeInitialTo(
+  mode: ComposeMode,
+  msg?: EmailMessage | null,
+  mailto?: string | null
+): string {
   if (mailto) {
     return mailto.replace(/^mailto:/i, "").split("?")[0] ?? "";
   }
@@ -56,7 +60,11 @@ function computeInitialTo(mode: ComposeMode, msg?: EmailMessage | null, mailto?:
   return "";
 }
 
-function computeInitialCc(mode: ComposeMode, msg?: EmailMessage | null, selfEmail?: string): string {
+function computeInitialCc(
+  mode: ComposeMode,
+  msg?: EmailMessage | null,
+  selfEmail?: string
+): string {
   if (!msg) return "";
   if (mode === "draft") return msg.ccRecipients;
   if (mode === "reply_all") {
@@ -64,13 +72,20 @@ function computeInitialCc(mode: ComposeMode, msg?: EmailMessage | null, selfEmai
       .split(/[,;，；]/)
       .map((s) => s.trim())
       .filter(Boolean)
-      .filter((addr) => !selfEmail || !addr.toLowerCase().includes(selfEmail.toLowerCase()));
+      .filter(
+        (addr) =>
+          !selfEmail || !addr.toLowerCase().includes(selfEmail.toLowerCase())
+      );
     return Array.from(new Set(parts)).join(", ");
   }
   return "";
 }
 
-function computeInitialSubject(mode: ComposeMode, msg?: EmailMessage | null, mailto?: string | null): string {
+function computeInitialSubject(
+  mode: ComposeMode,
+  msg?: EmailMessage | null,
+  mailto?: string | null
+): string {
   if (mailto && mailto.includes("subject=")) {
     const qs = mailto.split("?")[1] ?? "";
     const params = new URLSearchParams(qs);
@@ -79,13 +94,147 @@ function computeInitialSubject(mode: ComposeMode, msg?: EmailMessage | null, mai
   if (!msg) return "";
   if (mode === "draft") return msg.subject === "(草稿)" ? "" : msg.subject;
   if (mode === "forward") {
-    return msg.subject.toLowerCase().startsWith("fwd:") ? msg.subject : `Fwd: ${msg.subject}`;
+    return msg.subject.toLowerCase().startsWith("fwd:")
+      ? msg.subject
+      : `Fwd: ${msg.subject}`;
   }
   if (mode === "reply" || mode === "reply_all") {
-    return msg.subject.toLowerCase().startsWith("re:") ? msg.subject : `Re: ${msg.subject}`;
+    return msg.subject.toLowerCase().startsWith("re:")
+      ? msg.subject
+      : `Re: ${msg.subject}`;
   }
   return msg.subject;
 }
+
+interface RecipientFieldProps {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  placeholder: string;
+  required?: boolean;
+  contacts: ContactItem[];
+}
+
+const RecipientField: React.FC<RecipientFieldProps> = ({
+  label,
+  value,
+  onChange,
+  placeholder,
+  required,
+  contacts,
+}) => {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => document.removeEventListener("mousedown", onDocMouseDown);
+  }, []);
+
+  const { existingSet, currentToken } = useMemo(() => {
+    const parts = value.split(/[,;，；]/);
+    const token = (parts[parts.length - 1] ?? "").trim().toLowerCase();
+    const set = new Set(
+      parts
+        .slice(0, -1)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return { existingSet: set, currentToken: token };
+  }, [value]);
+
+  const filtered = useMemo(() => {
+    return contacts
+      .filter((c) => !existingSet.has(c.email.toLowerCase()))
+      .filter((c) => {
+        if (!currentToken) return true;
+        return (
+          c.email.toLowerCase().includes(currentToken) ||
+          c.name.toLowerCase().includes(currentToken)
+        );
+      })
+      .slice(0, 12);
+  }, [contacts, existingSet, currentToken]);
+
+  const pickContact = (email: string) => {
+    const parts = value.split(/[,;，；]/);
+    parts[parts.length - 1] = email;
+    const cleaned = parts.map((p) => p.trim()).filter(Boolean);
+    onChange(Array.from(new Set(cleaned)).join(", ") + ", ");
+    setOpen(false);
+  };
+
+  return (
+    <div
+      ref={boxRef}
+      className="relative flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800"
+    >
+      <span className="w-14 shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
+        {label}
+      </span>
+      <input
+        type="text"
+        required={required}
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+        }}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        placeholder={placeholder}
+        className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+      />
+      {contacts.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          title="从历史往来联系人中选择"
+          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+        >
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      )}
+
+      {open && filtered.length > 0 && (
+        <div className="absolute left-14 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-800">
+          <div className="px-3 py-1 text-[10.5px] font-medium text-slate-400 dark:text-slate-500">
+            历史往来联系人（已收/已发）
+          </div>
+          {filtered.map((c) => (
+            <button
+              key={c.email}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pickContact(c.email);
+              }}
+              className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-blue-50 dark:hover:bg-slate-700/80"
+            >
+              <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                {c.name}
+              </span>
+              <span className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {c.email}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   accounts,
@@ -97,15 +246,22 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   onSend,
   onDraftSaved,
 }) => {
-  const initAccId = targetMessage?.accountId || defaultAccountId || accounts[0]?.id || "";
+  const initAccId =
+    targetMessage?.accountId || defaultAccountId || accounts[0]?.id || "";
   const initAcc = accounts.find((a) => a.id === initAccId);
 
   const [accountId, setAccountId] = useState(initAccId);
-  const [to, setTo] = useState(() => computeInitialTo(mode, targetMessage, initialMailto));
-  const [cc, setCc] = useState(() => computeInitialCc(mode, targetMessage, initAcc?.email));
+  const [to, setTo] = useState(() =>
+    computeInitialTo(mode, targetMessage, initialMailto)
+  );
+  const [cc, setCc] = useState(() =>
+    computeInitialCc(mode, targetMessage, initAcc?.email)
+  );
   const [bcc, setBcc] = useState("");
   const [showBcc, setShowBcc] = useState(false);
-  const [subject, setSubject] = useState(() => computeInitialSubject(mode, targetMessage, initialMailto));
+  const [subject, setSubject] = useState(() =>
+    computeInitialSubject(mode, targetMessage, initialMailto)
+  );
   const [draftId, setDraftId] = useState<string | null>(
     mode === "draft" && targetMessage ? targetMessage.id : null
   );
@@ -118,10 +274,24 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragCounterRef = useRef(0);
 
   useEffect(() => {
-    void mailApi.listContacts(100).then(setContacts).catch(() => {});
-  }, []);
+    void mailApi
+      .listContacts(200)
+      .then((list) => {
+        const selfEmails = new Set(
+          accounts.map((a) => a.email.trim().toLowerCase())
+        );
+        const sorted = [...list].sort((a, b) => {
+          const aSelf = selfEmails.has(a.email.toLowerCase()) ? 1 : 0;
+          const bSelf = selfEmails.has(b.email.toLowerCase()) ? 1 : 0;
+          return aSelf - bSelf;
+        });
+        setContacts(sorted);
+      })
+      .catch(() => {});
+  }, [accounts]);
 
   useEffect(() => {
     if (!accountId) return;
@@ -140,6 +310,19 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           ? `<br><br><div style="border-top:1px solid #cbd5e1;padding-top:8px;color:#64748b;">---------- 转发邮件 ----------<br>发件人：${targetMessage.fromName} &lt;${targetMessage.fromEmail}&gt;<br>日期：${targetMessage.dateIso}<br>主题：${targetMessage.subject}<br>收件人：${targetMessage.toRecipients}<br><br>${targetMessage.bodyText.replace(/\n/g, "<br>")}</div>`
           : ""
   );
+
+  // 阻止窗口级默认拖放行为（避免把文件拖进窗口时 WebView 直接打开文件）
+  useEffect(() => {
+    const preventWindowDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("dragover", preventWindowDrop);
+    window.addEventListener("drop", preventWindowDrop);
+    return () => {
+      window.removeEventListener("dragover", preventWindowDrop);
+      window.removeEventListener("drop", preventWindowDrop);
+    };
+  }, []);
 
   // 自动保存草稿（防抖 2.5s）
   const persistDraft = async () => {
@@ -186,35 +369,51 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         setError(`附件「${f.name}」超过 25 MB 上限`);
         continue;
       }
-      const b64 = await fileToBase64(f);
-      loaded.push({
-        filename: f.name,
-        contentType: f.type || "application/octet-stream",
-        dataBase64: b64,
-      });
+      try {
+        const b64 = await fileToBase64(f);
+        loaded.push({
+          filename: f.name,
+          contentType: f.type || "application/octet-stream",
+          dataBase64: b64,
+        });
+      } catch {
+        setError(`读取文件「${f.name}」失败（暂不支持拖入文件夹）`);
+      }
     }
     if (loaded.length > 0) {
       setAttachments((prev) => [...prev, ...loaded]);
     }
   };
 
-  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFilesSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const files = Array.from(e.target.files ?? []);
     await appendDomFiles(files);
     e.target.value = "";
   };
 
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
   const handleDragOver = (e: React.DragEvent) => {
-    if (e.dataTransfer.types.includes("Files")) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = "copy";
-      if (!isDraggingFiles) setIsDraggingFiles(true);
-    }
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
-    if (e.currentTarget === e.target) {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
       setIsDraggingFiles(false);
     }
   };
@@ -222,53 +421,11 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    dragCounterRef.current = 0;
     setIsDraggingFiles(false);
     const files = Array.from(e.dataTransfer.files ?? []);
     await appendDomFiles(files);
   };
-
-  // 兼容 Tauri 2.0 桌面端原生文件拖入事件
-  useEffect(() => {
-    const isTauri =
-      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    if (!isTauri) return;
-    let unlisten: (() => void) | null = null;
-    let active = true;
-    void getCurrentWindow()
-      .onDragDropEvent(async (event) => {
-        if (!active) return;
-        const payload = event.payload;
-        if (payload.type === "enter" || payload.type === "over") {
-          setIsDraggingFiles(true);
-        } else if (payload.type === "leave") {
-          setIsDraggingFiles(false);
-        } else if (payload.type === "drop") {
-          setIsDraggingFiles(false);
-          setError(null);
-          const loaded: OutgoingAttachment[] = [];
-          for (const p of payload.paths) {
-            try {
-              const att = await mailApi.readLocalFileAttachment(p);
-              loaded.push(att);
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-            }
-          }
-          if (loaded.length > 0) {
-            setAttachments((prev) => [...prev, ...loaded]);
-          }
-        }
-      })
-      .then((fn) => {
-        if (!active) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,20 +491,14 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             : "撰写新邮件";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65">
-      <datalist id="q-email-contacts">
-        {contacts.map((c) => (
-          <option key={c.email} value={c.email}>
-            {c.name}
-          </option>
-        ))}
-      </datalist>
-
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={(e) => void handleDrop(e)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65"
+    >
       <div
-        onDragEnter={handleDragOver}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={(e) => void handleDrop(e)}
         className={`relative flex w-full max-w-2xl flex-col rounded-xl border bg-white shadow-2xl transition dark:bg-slate-900 ${
           isDraggingFiles
             ? "border-2 border-dashed border-blue-500 ring-4 ring-blue-500/20"
@@ -355,12 +506,15 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         }`}
       >
         {isDraggingFiles && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center rounded-xl bg-blue-50/90 text-blue-700 backdrop-blur-[1px] dark:bg-blue-950/85 dark:text-blue-200">
+          <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center rounded-xl bg-blue-50/92 text-blue-700 backdrop-blur-[1px] dark:bg-blue-950/90 dark:text-blue-200">
             <Upload className="mb-2 h-9 w-9" />
             <p className="text-sm font-semibold">松开鼠标即可添加为邮件附件</p>
-            <p className="mt-0.5 text-xs opacity-80">支持同时拖入多个文件（单文件上限 25 MB）</p>
+            <p className="mt-0.5 text-xs opacity-80">
+              支持同时拖入多个文件（单文件上限 25 MB）
+            </p>
           </div>
         )}
+
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -381,9 +535,13 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-2.5 px-5 py-4">
+        <form
+          onSubmit={handleSubmit}
+          autoComplete="off"
+          className="space-y-2.5 px-5 py-4"
+        >
           <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
-            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span className="w-14 shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
               发件人
             </span>
             <select
@@ -410,57 +568,40 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
-            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
-              收件人
-            </span>
-            <input
-              type="text"
-              required
-              list="q-email-contacts"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-              placeholder="多个收件人用逗号分隔（支持历史联系人联想）"
-              className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
-            />
-          </div>
+          <RecipientField
+            label="收件人"
+            required
+            value={to}
+            onChange={setTo}
+            placeholder="输入邮箱或从下拉清单选择（多人用逗号分隔）"
+            contacts={contacts}
+          />
 
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
-            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
-              抄送
-            </span>
-            <input
-              type="text"
-              list="q-email-contacts"
-              value={cc}
-              onChange={(e) => setCc(e.target.value)}
-              placeholder="可选"
-              className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
-            />
-          </div>
+          <RecipientField
+            label="抄送"
+            value={cc}
+            onChange={setCc}
+            placeholder="可选，点击下拉选择联系人"
+            contacts={contacts}
+          />
 
           {showBcc && (
-            <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
-              <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
-                密送
-              </span>
-              <input
-                type="text"
-                list="q-email-contacts"
-                value={bcc}
-                onChange={(e) => setBcc(e.target.value)}
-                placeholder="收件人不可见的密送邮箱"
-                className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
-              />
-            </div>
+            <RecipientField
+              label="密送"
+              value={bcc}
+              onChange={setBcc}
+              placeholder="收件人不可见的密送邮箱"
+              contacts={contacts}
+            />
           )}
 
           <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
-            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span className="w-14 shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
               主题
             </span>
             <input
               type="text"
+              autoComplete="off"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="邮件主题"
@@ -546,30 +687,24 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             contentEditable
             suppressContentEditableWarning
             dangerouslySetInnerHTML={{ __html: initialHtmlRef.current }}
-            className="min-h-[190px] max-h-[270px] overflow-y-auto rounded-b-md border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:border-blue-500"
+            className="h-52 overflow-y-auto rounded-b-md border border-slate-200 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100"
           />
 
-          {signature.trim() && (
-            <div className="rounded-md border border-dashed border-slate-200 px-3 py-1.5 text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
-              发送时将自动附带签名：{signature.trim().replace(/\n/g, " / ")}
-            </div>
-          )}
-
           {attachments.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {attachments.map((att, i) => (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {attachments.map((att, idx) => (
                 <span
-                  key={`${att.filename}-${i}`}
+                  key={`${att.filename}-${idx}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <Paperclip className="h-3 w-3 text-slate-400" />
-                  <span className="max-w-[180px] truncate">{att.filename}</span>
+                  <span className="max-w-[200px] truncate">{att.filename}</span>
                   <button
                     type="button"
                     onClick={() =>
-                      setAttachments((prev) => prev.filter((_, idx) => idx !== i))
+                      setAttachments((prev) => prev.filter((_, i) => i !== idx))
                     }
-                    className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
+                    className="text-slate-400 hover:text-rose-600"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -584,22 +719,27 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={sending}
-              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sending ? "发送中..." : "立即发送"}
-            </button>
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[11px] text-slate-400">
+              可直接将本地文件拖拽到窗口中作为附件
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-md border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={sending}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sending ? "发送中..." : "立即发送"}
+              </button>
+            </div>
           </div>
         </form>
       </div>

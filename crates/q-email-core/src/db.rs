@@ -952,24 +952,86 @@ impl MailDatabase {
     pub fn list_contacts(&self, limit: i64) -> Result<Vec<ContactItem>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            r#"
-            SELECT from_name, from_email, COUNT(*) AS cnt
-            FROM messages
-            WHERE from_email != '' AND from_email LIKE '%@%'
-            GROUP BY LOWER(from_email)
-            ORDER BY cnt DESC
-            LIMIT ?1
-            "#,
+            "SELECT from_name, from_email, to_recipients, cc_recipients FROM messages",
         )?;
-        let rows = stmt
-            .query_map(params![limit], |r| {
-                Ok(ContactItem {
-                    name: r.get(0)?,
-                    email: r.get(1)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        let mut map: std::collections::HashMap<String, (String, i64)> =
+            std::collections::HashMap::new();
+
+        fn insert_contact(
+            map: &mut std::collections::HashMap<String, (String, i64)>,
+            name: &str,
+            raw_email: &str,
+        ) {
+            let email = raw_email
+                .trim()
+                .trim_matches(|c| c == '<' || c == '>' || c == '"' || c == '\'')
+                .to_ascii_lowercase();
+            if email.is_empty() || !email.contains('@') || email.contains(' ') {
+                return;
+            }
+            let clean_name = name.trim().trim_matches('"').to_string();
+            let entry = map.entry(email.clone()).or_insert_with(|| (String::new(), 0));
+            entry.1 += 1;
+            if !clean_name.is_empty()
+                && clean_name.to_ascii_lowercase() != email
+                && (entry.0.is_empty() || entry.0.eq_ignore_ascii_case(&email))
+            {
+                entry.0 = clean_name;
+            }
+        }
+
+        fn parse_addr_list(
+            map: &mut std::collections::HashMap<String, (String, i64)>,
+            raw: &str,
+        ) {
+            for part in raw.split(|c| c == ',' || c == ';' || c == '，' || c == '；') {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                if let (Some(lt), Some(gt)) = (p.find('<'), p.rfind('>')) {
+                    if lt < gt {
+                        let name_part = p[..lt].trim();
+                        let email_part = p[lt + 1..gt].trim();
+                        insert_contact(map, name_part, email_part);
+                        continue;
+                    }
+                }
+                insert_contact(map, "", p);
+            }
+        }
+
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let from_name: String = row.get(0)?;
+            let from_email: String = row.get(1)?;
+            let to_recips: String = row.get(2)?;
+            let cc_recips: String = row.get(3)?;
+            insert_contact(&mut map, &from_name, &from_email);
+            parse_addr_list(&mut map, &to_recips);
+            parse_addr_list(&mut map, &cc_recips);
+        }
+
+        let mut ranked: Vec<(i64, ContactItem)> = map
+            .into_iter()
+            .map(|(email, (name, count))| {
+                let display = if name.is_empty() {
+                    email.split('@').next().unwrap_or(&email).to_string()
+                } else {
+                    name
+                };
+                (
+                    count,
+                    ContactItem {
+                        name: display,
+                        email,
+                    },
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.email.cmp(&b.1.email)));
+        ranked.truncate(limit.max(0) as usize);
+        Ok(ranked.into_iter().map(|(_, item)| item).collect())
     }
 
     pub fn toggle_pin(&self, message_id: &str) -> Result<bool> {
