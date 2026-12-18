@@ -8,7 +8,7 @@ use chrono::Utc;
 use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
-    idle_wait_once, send_smtp_email, sync_inbox_with_attachments, test_imap_connection,
+    idle_wait_once, send_smtp_email, set_imap_flags, sync_inbox_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
@@ -265,7 +265,7 @@ async fn sync_account(
         .ok_or_else(|| "账号不存在".to_string())?;
     let secret = resolve_valid_secret(&state.creds, &account).await?;
     let rules = state.db.list_rules().unwrap_or_default();
-    let bundles = sync_inbox_with_attachments(&account, &secret, limit.unwrap_or(30))
+    let bundles = sync_inbox_with_attachments(&account, &secret, limit.unwrap_or(50))
         .await
         .map_err(|e| e.to_string())?;
     let count = bundles.len();
@@ -380,6 +380,30 @@ async fn flush_outbox(state: State<'_, AppState>) -> Result<usize, String> {
     Ok(sent_count)
 }
 
+fn spawn_flag_sync(
+    db: Arc<MailDatabase>,
+    creds: Arc<CredentialStore>,
+    message_id: String,
+    add_flags: &'static [&'static str],
+    remove_flags: &'static [&'static str],
+) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(Some(msg)) = db.get_message(&message_id) else {
+            return;
+        };
+        if msg.folder_role != "inbox" || msg.uid <= 0 {
+            return;
+        }
+        let Ok(Some(account)) = db.get_account(&msg.account_id) else {
+            return;
+        };
+        let Ok(secret) = resolve_valid_secret(&creds, &account).await else {
+            return;
+        };
+        let _ = set_imap_flags(&account, &secret, msg.uid, add_flags, remove_flags).await;
+    });
+}
+
 #[tauri::command]
 fn set_message_read(
     state: State<'_, AppState>,
@@ -389,7 +413,25 @@ fn set_message_read(
     state
         .db
         .set_read(&message_id, is_read)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if is_read {
+        spawn_flag_sync(
+            state.db.clone(),
+            state.creds.clone(),
+            message_id,
+            &["\\Seen"],
+            &[],
+        );
+    } else {
+        spawn_flag_sync(
+            state.db.clone(),
+            state.creds.clone(),
+            message_id,
+            &[],
+            &["\\Seen"],
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -398,18 +440,44 @@ fn batch_set_read(
     message_ids: Vec<String>,
     is_read: bool,
 ) -> Result<usize, String> {
-    state
+    let count = state
         .db
         .batch_set_read(&message_ids, is_read)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for id in message_ids {
+        if is_read {
+            spawn_flag_sync(state.db.clone(), state.creds.clone(), id, &["\\Seen"], &[]);
+        } else {
+            spawn_flag_sync(state.db.clone(), state.creds.clone(), id, &[], &["\\Seen"]);
+        }
+    }
+    Ok(count)
 }
 
 #[tauri::command]
 fn toggle_message_star(state: State<'_, AppState>, message_id: String) -> Result<bool, String> {
-    state
+    let next = state
         .db
         .toggle_star(&message_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if next {
+        spawn_flag_sync(
+            state.db.clone(),
+            state.creds.clone(),
+            message_id,
+            &["\\Flagged"],
+            &[],
+        );
+    } else {
+        spawn_flag_sync(
+            state.db.clone(),
+            state.creds.clone(),
+            message_id,
+            &[],
+            &["\\Flagged"],
+        );
+    }
+    Ok(next)
 }
 
 #[tauri::command]

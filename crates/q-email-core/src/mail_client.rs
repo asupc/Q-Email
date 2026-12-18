@@ -11,7 +11,7 @@ use mail_parser::{MessageParser, MimeHeaders};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -196,28 +196,86 @@ impl ImapSession {
 
         let start = exists.saturating_sub(limit).saturating_add(1).max(1);
         let range = format!("{}:{}", start, exists);
-        let raw_lines = self
-            .command(&format!("FETCH {} (UID FLAGS BODY.PEEK[])", range))
-            .await?;
 
-        let raw_blob = raw_lines.concat();
+        self.tag_seq += 1;
+        let tag = format!("A{:04}", self.tag_seq);
+        let wire = format!("{} FETCH {} (UID FLAGS BODY.PEEK[])\r\n", tag, range);
+        self.writer.write_all(wire.as_bytes()).await?;
+        self.writer.flush().await?;
+
         let mut bundles = Vec::new();
-        for (idx, chunk) in raw_blob.split("* ").enumerate() {
-            if !chunk.contains("FETCH") {
+        let mut fallback_idx = start;
+
+        loop {
+            let mut header_bytes = Vec::new();
+            let n = self.reader.read_until(b'\n', &mut header_bytes).await?;
+            if n == 0 {
+                return Err(MailError::Imap("IMAP 连接在 FETCH 期间意外断开".into()));
+            }
+            let header_line = String::from_utf8_lossy(&header_bytes);
+            if header_line.starts_with(&tag) {
+                let status = header_line[tag.len()..].trim();
+                if status.starts_with("OK") {
+                    break;
+                }
+                return Err(MailError::Imap(format!("FETCH 失败: {}", status)));
+            }
+
+            if !header_line.starts_with("* ") || !header_line.contains("FETCH") {
                 continue;
             }
-            if let Some(body_start) = chunk.find("\r\n") {
-                let header_meta = &chunk[..body_start];
-                let uid = extract_uid(header_meta).unwrap_or((start + idx) as i64);
-                let is_read = header_meta.contains("\\Seen");
-                let is_starred = header_meta.contains("\\Flagged");
-                let mime_bytes = chunk[body_start + 2..].as_bytes();
-                let bundle =
-                    parse_raw_mime_with_attachments(account, uid, is_read, is_starred, mime_bytes);
-                bundles.push(bundle);
+
+            if let Some(lit_len) = parse_literal_len(&header_line) {
+                let mut mime_bytes = vec![0u8; lit_len];
+                self.reader.read_exact(&mut mime_bytes).await?;
+
+                // 读取字面量后面的收尾元数据行（部分服务器将 FLAGS/UID 放在 BODY[] 之后）
+                let mut trailer_bytes = Vec::new();
+                let _ = self.reader.read_until(b'\n', &mut trailer_bytes).await?;
+                let trailer_line = String::from_utf8_lossy(&trailer_bytes);
+                let combined_meta = format!("{} {}", header_line, trailer_line);
+
+                let uid = extract_uid(&combined_meta).unwrap_or(fallback_idx as i64);
+                let is_read = combined_meta.contains("\\Seen");
+                let is_starred = combined_meta.contains("\\Flagged");
+                fallback_idx += 1;
+
+                bundles.push(parse_raw_mime_with_attachments(
+                    account,
+                    uid,
+                    is_read,
+                    is_starred,
+                    &mime_bytes,
+                ));
             }
         }
         Ok(bundles)
+    }
+
+    async fn store_flags(
+        &mut self,
+        uid: i64,
+        add_flags: &[&str],
+        remove_flags: &[&str],
+    ) -> Result<()> {
+        self.command("SELECT INBOX").await?;
+        if !add_flags.is_empty() {
+            let cmd = format!(
+                "UID STORE {} +FLAGS.SILENT ({})",
+                uid,
+                add_flags.join(" ")
+            );
+            self.command(&cmd).await?;
+        }
+        if !remove_flags.is_empty() {
+            let cmd = format!(
+                "UID STORE {} -FLAGS.SILENT ({})",
+                uid,
+                remove_flags.join(" ")
+            );
+            self.command(&cmd).await?;
+        }
+        Ok(())
     }
 
     async fn idle_once(&mut self, wait_secs: u64) -> Result<IdleNotification> {
@@ -290,6 +348,14 @@ fn parse_exists_line(line: &str) -> Option<usize> {
 fn quote_imap(input: &str) -> String {
     let escaped = input.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{}\"", escaped)
+}
+
+/// 解析 IMAP FETCH 响应行末尾的字面量字节长度，例如 `... BODY[] {12345}\r\n`
+fn parse_literal_len(line: &str) -> Option<usize> {
+    let trimmed = line.trim_end_matches(|c| c == '\r' || c == '\n');
+    let without_brace = trimmed.strip_suffix('}')?;
+    let start = without_brace.rfind('{')?;
+    without_brace[start + 1..].parse::<usize>().ok()
 }
 
 fn extract_uid(meta: &str) -> Option<i64> {
@@ -480,6 +546,24 @@ pub async fn idle_wait_once(
     Ok(note)
 }
 
+/// 将已读 (\Seen) 或星标 (\Flagged) 状态回写至 IMAP 服务器，避免下次同步被覆盖
+pub async fn set_imap_flags(
+    account: &Account,
+    secret: &str,
+    uid: i64,
+    add_flags: &[&str],
+    remove_flags: &[&str],
+) -> Result<()> {
+    if uid <= 0 {
+        return Ok(());
+    }
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let res = session.store_flags(uid, add_flags, remove_flags).await;
+    session.logout().await;
+    res
+}
+
 pub async fn send_smtp_email(
     account: &Account,
     secret: &str,
@@ -638,6 +722,15 @@ mod tests {
             "Re: Anything",
         );
         assert_eq!(t, "ref:root-123@company.com");
+    }
+
+    #[test]
+    fn parses_imap_fetch_literal_byte_length() {
+        assert_eq!(
+            parse_literal_len("* 12 FETCH (UID 345 FLAGS (\\Seen) BODY[] {12345}\r\n"),
+            Some(12345)
+        );
+        assert_eq!(parse_literal_len("* 12 FETCH (UID 345)\r\n"), None);
     }
 
     #[test]

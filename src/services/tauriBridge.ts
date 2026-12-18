@@ -264,9 +264,9 @@ export const mailApi = {
     };
   },
 
-  async syncAccount(accountId: string): Promise<SyncReport> {
+  async syncAccount(accountId: string, limit = 50): Promise<SyncReport> {
     if (isTauriRuntime()) {
-      return invoke<SyncReport>("sync_account", { accountId, limit: 30 });
+      return invoke<SyncReport>("sync_account", { accountId, limit });
     }
     return {
       accountId,

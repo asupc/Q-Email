@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::models::{
@@ -498,6 +498,24 @@ impl MailDatabase {
             .query_map(params![like, limit], map_message_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn get_message(&self, message_id: &str) -> Result<Option<EmailMessage>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            r#"
+            SELECT id, account_id, folder_role, uid, message_id_header, thread_id,
+                   subject, from_name, from_email, to_recipients, cc_recipients,
+                   snippet, body_text, body_html, date_iso, is_read, is_starred,
+                   has_attachments, attachments_json
+            FROM messages
+            WHERE id = ?1
+            "#,
+            params![message_id],
+            map_message_row,
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     pub fn set_read(&self, message_id: &str, is_read: bool) -> Result<()> {
