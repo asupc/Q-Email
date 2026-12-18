@@ -1,6 +1,6 @@
 use crate::models::{AuthMethod, ProviderPreset};
 
-/// 内置国内及海外 6 大主流邮箱服务商配置库
+/// 内置国内及海外主流邮箱服务商 + 通用自定义 IMAP/SMTP 预设
 pub fn builtin_providers() -> Vec<ProviderPreset> {
     vec![
         ProviderPreset {
@@ -35,7 +35,7 @@ pub fn builtin_providers() -> Vec<ProviderPreset> {
             oauth_auth_url: None,
             oauth_token_url: None,
             oauth_scopes: vec![],
-            setup_hint: "若已开启微信安全登录，请在腾讯企业邮网页版 → 设置 → 微信绑定/安全设置中生成“客户端专用密码”。".into(),
+            setup_hint: "未开启微信安全登录时可直接切至「账号密码直连」；已开启安全登录请在网页版 → 微信绑定/安全设置中生成“客户端专用密码”。".into(),
         },
         ProviderPreset {
             id: "netease163".into(),
@@ -82,7 +82,7 @@ pub fn builtin_providers() -> Vec<ProviderPreset> {
                 "https://outlook.office.com/IMAP.AccessAsUser.All".into(),
                 "https://outlook.office.com/SMTP.Send".into(),
             ],
-            setup_hint: "微软已禁用基础密码认证，请通过 OAuth 2.0 (PKCE) 唤起浏览器登录并授权 IMAP/SMTP XOAUTH2 令牌。".into(),
+            setup_hint: "推荐使用 OAuth 2.0 (PKCE) 浏览器授权登录；若企业租户仍保留豁免策略，也可手动切换其他授权方式。".into(),
         },
         ProviderPreset {
             id: "gmail".into(),
@@ -99,7 +99,7 @@ pub fn builtin_providers() -> Vec<ProviderPreset> {
             oauth_auth_url: Some("https://accounts.google.com/o/oauth2/v2/auth".into()),
             oauth_token_url: Some("https://oauth2.googleapis.com/token".into()),
             oauth_scopes: vec!["https://mail.google.com/".into()],
-            setup_hint: "推荐使用 OAuth 2.0 (XOAUTH2) 登录；个人开发或开启两步验证后亦可在 Google 账号中生成 16 位应用专用密码直连。".into(),
+            setup_hint: "支持 OAuth 2.0 (XOAUTH2) 浏览器授权，也可直接切至「授权码 / 应用专用密码」使用 Google 16 位应用密码免配置 Client ID 直连。".into(),
         },
         ProviderPreset {
             id: "alimail".into(),
@@ -111,12 +111,29 @@ pub fn builtin_providers() -> Vec<ProviderPreset> {
             smtp_host: "smtp.qiye.aliyun.com".into(),
             smtp_port: 465,
             smtp_starttls: false,
-            auth_method: AuthMethod::AuthCode,
+            auth_method: AuthMethod::Password,
             requires_imap_id: false,
             oauth_auth_url: None,
             oauth_token_url: None,
             oauth_scopes: vec![],
-            setup_hint: "请登录阿里企业邮箱网页版 → 账户与安全 → 开启并生成“三方客户端安全密码”。自定义企业域名可直接选用此预设。".into(),
+            setup_hint: "默认支持「账号密码直连」（与 Foxmail 一致）；若企业管理员强制开启了三方安全密码，切至「授权码 / 安全密码」填入即可。自定义企业域名可直接选用此预设。".into(),
+        },
+        ProviderPreset {
+            id: "custom".into(),
+            name: "其他 / 自定义 IMAP 邮箱".into(),
+            domains: vec![],
+            accent_color: "#64748B".into(),
+            imap_host: "".into(),
+            imap_port: 993,
+            smtp_host: "".into(),
+            smtp_port: 465,
+            smtp_starttls: false,
+            auth_method: AuthMethod::Password,
+            requires_imap_id: false,
+            oauth_auth_url: None,
+            oauth_token_url: None,
+            oauth_scopes: vec![],
+            setup_hint: "适用于自建企业邮局、Coremail、263、iCloud、Zoho、Fastmail 等标准协议邮箱，可自由选择密码/授权码/XOAUTH2 与加密方式。".into(),
         },
     ]
 }
@@ -160,5 +177,13 @@ mod tests {
         assert_eq!(p.auth_method, AuthMethod::OAuth2);
         assert_eq!(p.smtp_port, 587);
         assert!(p.smtp_starttls);
+    }
+
+    #[test]
+    fn alimail_defaults_to_direct_password_and_custom_preset_exists() {
+        let providers = builtin_providers();
+        let ali = providers.iter().find(|p| p.id == "alimail").expect("alimail");
+        assert_eq!(ali.auth_method, AuthMethod::Password);
+        assert!(providers.iter().any(|p| p.id == "custom"));
     }
 }

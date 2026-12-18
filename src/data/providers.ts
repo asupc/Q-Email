@@ -31,7 +31,7 @@ export const DEFAULT_PROVIDERS: ProviderPreset[] = [
     requiresImapId: false,
     oauthScopes: [],
     setupHint:
-      "已开启微信安全登录的企业账号，请在腾讯企业邮网页版 → 设置 → 微信绑定/安全设置中生成“客户端专用密码”。",
+      "未开启微信安全登录时可直接切至「账号密码直连」；已开启安全登录请在网页版 → 微信绑定/安全设置中生成“客户端专用密码”。",
   },
   {
     id: "netease163",
@@ -71,7 +71,7 @@ export const DEFAULT_PROVIDERS: ProviderPreset[] = [
       "https://outlook.office.com/SMTP.Send",
     ],
     setupHint:
-      "微软已禁用基础认证，请使用 OAuth 2.0 (PKCE) 唤起系统浏览器完成授权并获取 XOAUTH2 令牌。",
+      "推荐使用 OAuth 2.0 (PKCE) 浏览器授权登录；若企业租户仍保留豁免策略，也可手动切换其他授权方式。",
   },
   {
     id: "gmail",
@@ -89,7 +89,7 @@ export const DEFAULT_PROVIDERS: ProviderPreset[] = [
     oauthTokenUrl: "https://oauth2.googleapis.com/token",
     oauthScopes: ["https://mail.google.com/"],
     setupHint:
-      "推荐通过 OAuth 2.0 (XOAUTH2) 登录；开发调试或个人两步验证账号也可使用 Google 16 位应用专用密码直连。",
+      "支持 OAuth 2.0 (XOAUTH2) 浏览器授权，也可直接切至「授权码 / 应用专用密码」使用 Google 16 位应用密码免配置 Client ID 直连。",
   },
   {
     id: "alimail",
@@ -101,11 +101,27 @@ export const DEFAULT_PROVIDERS: ProviderPreset[] = [
     smtpHost: "smtp.qiye.aliyun.com",
     smtpPort: 465,
     smtpStarttls: false,
-    authMethod: "auth_code",
+    authMethod: "password",
     requiresImapId: false,
     oauthScopes: [],
     setupHint:
-      "登录阿里企业邮箱网页版 → 账户与安全 → 生成“三方客户端安全密码”。自定义企业域名可直接选用此预设。",
+      "默认支持「账号密码直连」（与 Foxmail 一致）；若企业管理员强制开启了三方安全密码，切至「授权码 / 安全密码」填入即可。自定义企业域名可直接选用此预设。",
+  },
+  {
+    id: "custom",
+    name: "其他 / 自定义 IMAP 邮箱",
+    domains: [],
+    accentColor: "#64748B",
+    imapHost: "",
+    imapPort: 993,
+    smtpHost: "",
+    smtpPort: 465,
+    smtpStarttls: false,
+    authMethod: "password",
+    requiresImapId: false,
+    oauthScopes: [],
+    setupHint:
+      "适用于自建企业邮局、Coremail、263、iCloud、Zoho、Fastmail 等标准协议邮箱，可自由选择密码/授权码/XOAUTH2 与加密方式。",
   },
 ];
 

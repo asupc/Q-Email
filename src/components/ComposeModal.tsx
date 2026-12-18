@@ -63,7 +63,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const initialText = replyTo
-    ? `<br><br><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#475569;">--- 原始邮件 (${replyTo.fromName} &lt;${replyTo.fromEmail}&gt;) ---<br>${replyTo.bodyText.replace(/\n/g, "<br>")}</blockquote>`
+    ? `<br><br><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">--- 原始邮件 (${replyTo.fromName} &lt;${replyTo.fromEmail}&gt;) ---<br>${replyTo.bodyText.replace(/\n/g, "<br>")}</blockquote>`
     : "";
 
   const execFmt = (cmd: string) => {
@@ -133,79 +133,91 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]">
-      <div className="flex w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <h2 className="text-sm font-bold text-slate-900">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65">
+      <div className="flex w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
             {replyTo ? "回复邮件" : "撰写新邮件"}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3 px-5 py-4">
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2">
-            <span className="w-14 text-xs font-medium text-slate-500">发件人</span>
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
+            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+              发件人
+            </span>
             <select
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
-              className="flex-1 bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
+              className="flex-1 rounded bg-transparent text-xs font-medium text-slate-800 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
             >
               {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
+                <option
+                  key={a.id}
+                  value={a.id}
+                  className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100"
+                >
                   {a.displayName} ({a.email})
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2">
-            <span className="w-14 text-xs font-medium text-slate-500">收件人</span>
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
+            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+              收件人
+            </span>
             <input
               type="text"
               required
               value={to}
               onChange={(e) => setTo(e.target.value)}
               placeholder="多个收件人用逗号分隔"
-              className="flex-1 text-sm text-slate-900 focus:outline-none"
+              className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </div>
 
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2">
-            <span className="w-14 text-xs font-medium text-slate-500">抄送</span>
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
+            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+              抄送
+            </span>
             <input
               type="text"
               value={cc}
               onChange={(e) => setCc(e.target.value)}
               placeholder="可选"
-              className="flex-1 text-sm text-slate-900 focus:outline-none"
+              className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </div>
 
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-2">
-            <span className="w-14 text-xs font-medium text-slate-500">主题</span>
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
+            <span className="w-14 text-xs font-medium text-slate-500 dark:text-slate-400">
+              主题
+            </span>
             <input
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="邮件主题"
-              className="flex-1 text-sm font-medium text-slate-900 focus:outline-none"
+              className="flex-1 bg-transparent text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </div>
 
           {/* Rich Text Formatting Toolbar */}
-          <div className="flex items-center justify-between rounded-t-md border border-b-0 border-slate-200 bg-slate-50 px-2.5 py-1.5">
+          <div className="flex items-center justify-between rounded-t-md border border-b-0 border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/80">
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => execFmt("bold")}
                 title="加粗"
-                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 <Bold className="h-3.5 w-3.5" />
               </button>
@@ -213,7 +225,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 type="button"
                 onClick={() => execFmt("italic")}
                 title="斜体"
-                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 <Italic className="h-3.5 w-3.5" />
               </button>
@@ -221,16 +233,16 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 type="button"
                 onClick={() => execFmt("underline")}
                 title="下划线"
-                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 <Underline className="h-3.5 w-3.5" />
               </button>
-              <span className="mx-1 h-4 w-px bg-slate-300" />
+              <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
               <button
                 type="button"
                 onClick={() => execFmt("insertUnorderedList")}
                 title="无序列表"
-                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 <List className="h-3.5 w-3.5" />
               </button>
@@ -238,7 +250,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 type="button"
                 onClick={() => execFmt("insertOrderedList")}
                 title="有序列表"
-                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
               >
                 <ListOrdered className="h-3.5 w-3.5" />
               </button>
@@ -255,7 +267,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70"
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 <Paperclip className="h-3.5 w-3.5" />
                 添加附件
@@ -268,7 +280,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             contentEditable
             suppressContentEditableWarning
             dangerouslySetInnerHTML={{ __html: initialText }}
-            className="min-h-[200px] max-h-[280px] overflow-y-auto rounded-b-md border border-slate-200 p-3 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none"
+            className="min-h-[200px] max-h-[280px] overflow-y-auto rounded-b-md border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:border-blue-500"
           />
 
           {attachments.length > 0 && (
@@ -276,7 +288,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               {attachments.map((att, i) => (
                 <span
                   key={`${att.filename}-${i}`}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <Paperclip className="h-3 w-3 text-slate-400" />
                   <span className="max-w-[180px] truncate">{att.filename}</span>
@@ -285,7 +297,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                     onClick={() =>
                       setAttachments((prev) => prev.filter((_, idx) => idx !== i))
                     }
-                    className="text-slate-400 hover:text-rose-600"
+                    className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -295,7 +307,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           )}
 
           {error && (
-            <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-300">
               {error}
             </div>
           )}
@@ -304,7 +316,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-md border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               取消
             </button>
