@@ -8,8 +8,10 @@ import {
   Save,
   Send,
   Underline,
+  Upload,
   X,
 } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { mailApi } from "../services/tauriBridge";
 import type {
   Account,
@@ -111,6 +113,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [signature, setSignature] = useState("");
   const [attachments, setAttachments] = useState<OutgoingAttachment[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -174,11 +177,15 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     document.execCommand(cmd, false);
   };
 
-  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
+  const appendDomFiles = async (files: File[]) => {
     if (files.length === 0) return;
+    setError(null);
     const loaded: OutgoingAttachment[] = [];
     for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) {
+        setError(`附件「${f.name}」超过 25 MB 上限`);
+        continue;
+      }
       const b64 = await fileToBase64(f);
       loaded.push({
         filename: f.name,
@@ -186,9 +193,82 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         dataBase64: b64,
       });
     }
-    setAttachments((prev) => [...prev, ...loaded]);
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded]);
+    }
+  };
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    await appendDomFiles(files);
     e.target.value = "";
   };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes("Files")) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "copy";
+      if (!isDraggingFiles) setIsDraggingFiles(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget === e.target) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    await appendDomFiles(files);
+  };
+
+  // 兼容 Tauri 2.0 桌面端原生文件拖入事件
+  useEffect(() => {
+    const isTauri =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!isTauri) return;
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    void getCurrentWindow()
+      .onDragDropEvent(async (event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setIsDraggingFiles(true);
+        } else if (payload.type === "leave") {
+          setIsDraggingFiles(false);
+        } else if (payload.type === "drop") {
+          setIsDraggingFiles(false);
+          setError(null);
+          const loaded: OutgoingAttachment[] = [];
+          for (const p of payload.paths) {
+            try {
+              const att = await mailApi.readLocalFileAttachment(p);
+              loaded.push(att);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          }
+          if (loaded.length > 0) {
+            setAttachments((prev) => [...prev, ...loaded]);
+          }
+        }
+      })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,7 +343,24 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         ))}
       </datalist>
 
-      <div className="flex w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+      <div
+        onDragEnter={handleDragOver}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={(e) => void handleDrop(e)}
+        className={`relative flex w-full max-w-2xl flex-col rounded-xl border bg-white shadow-2xl transition dark:bg-slate-900 ${
+          isDraggingFiles
+            ? "border-2 border-dashed border-blue-500 ring-4 ring-blue-500/20"
+            : "border-slate-200 dark:border-slate-700"
+        }`}
+      >
+        {isDraggingFiles && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center rounded-xl bg-blue-50/90 text-blue-700 backdrop-blur-[1px] dark:bg-blue-950/85 dark:text-blue-200">
+            <Upload className="mb-2 h-9 w-9" />
+            <p className="text-sm font-semibold">松开鼠标即可添加为邮件附件</p>
+            <p className="mt-0.5 text-xs opacity-80">支持同时拖入多个文件（单文件上限 25 MB）</p>
+          </div>
+        )}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -439,7 +536,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-700"
               >
                 <Paperclip className="h-3.5 w-3.5" />
-                添加附件
+                添加/拖入附件
               </button>
             </div>
           </div>

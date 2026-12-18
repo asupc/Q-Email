@@ -409,6 +409,30 @@ impl MailDatabase {
         }
     }
 
+    pub fn get_attachment_bytes(
+        &self,
+        message_id: &str,
+        filename: &str,
+    ) -> Result<(String, Vec<u8>)> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let row = conn.query_row(
+            "SELECT filename, data FROM attachment_blobs WHERE message_id = ?1 AND filename = ?2",
+            params![message_id, filename],
+            |r| {
+                let fname: String = r.get(0)?;
+                let data: Vec<u8> = r.get(1)?;
+                Ok((fname, data))
+            },
+        );
+        match row {
+            Ok(pair) => Ok(pair),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(MailError::NotFound(format!("未找到附件缓存: {}", filename)))
+            }
+            Err(e) => Err(MailError::Database(e)),
+        }
+    }
+
     pub fn list_messages(
         &self,
         account_id: Option<&str>,

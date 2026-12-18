@@ -8,6 +8,7 @@ import type {
   MailRule,
   NewAccountInput,
   NewRuleInput,
+  OutgoingAttachment,
   OutboxItem,
   ContactItem,
   ProviderPreset,
@@ -265,6 +266,55 @@ export const mailApi = {
       contentType: "text/plain",
       dataBase64: btoa("Q-Email preview attachment content."),
     };
+  },
+
+  async saveAttachmentToDisk(
+    messageId: string,
+    filename: string
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>("save_attachment_to_disk", {
+        messageId,
+        filename,
+      });
+    }
+    const blob = await this.getAttachmentBlob(messageId, filename);
+    const bin = atob(blob.dataBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const fileBlob = new Blob([bytes], { type: blob.contentType });
+    const url = URL.createObjectURL(fileBlob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = blob.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return blob.filename;
+  },
+
+  async revealInFolder(path: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke("open_local_path", { path });
+    }
+  },
+
+  async readLocalFileAttachment(path: string): Promise<OutgoingAttachment> {
+    if (isTauriRuntime()) {
+      return invoke<OutgoingAttachment>("read_local_file_attachment", { path });
+    }
+    throw new Error("当前预览模式不支持直接读取本地文件路径");
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke("open_external_url", { url });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
   },
 
   async syncAccount(accountId: string, limit = 50): Promise<SyncReport> {

@@ -975,6 +975,63 @@ pub async fn send_smtp_email(
     Ok(())
 }
 
+
+/// 读取本地文件为待发送附件（用于桌面端拖拽文件添加附件）
+pub fn read_local_file_as_attachment(
+    path: &std::path::Path,
+) -> Result<crate::models::OutgoingAttachment> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| MailError::InvalidInput(format!("无法读取文件信息: {}", e)))?;
+    if !meta.is_file() {
+        return Err(MailError::InvalidInput("仅支持拖入普通文件，暂不支持文件夹".into()));
+    }
+    const MAX_BYTES: u64 = 25 * 1024 * 1024;
+    if meta.len() > MAX_BYTES {
+        return Err(MailError::InvalidInput("单个附件不能超过 25 MB".into()));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| MailError::InvalidInput(format!("读取本地文件失败: {}", e)))?;
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment.bin")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_type = match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "txt" | "log" | "md" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+    .to_string();
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(crate::models::OutgoingAttachment {
+        filename,
+        content_type,
+        data_base64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

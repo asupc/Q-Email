@@ -9,13 +9,13 @@ use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
     get_inbox_total_count, get_sent_total_count, idle_wait_once, list_remote_folders,
-    mark_remote_deleted, send_smtp_email, set_imap_flags, sync_folder_by_role,
+    mark_remote_deleted, read_local_file_as_attachment, send_smtp_email, set_imap_flags, sync_folder_by_role,
     sync_inbox_headers_only, sync_inbox_range, sync_inbox_with_attachments, sync_sent_range,
     sync_sent_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, ContactItem, EmailMessage, Folder, IdleNotification,
-    MailRule, NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, ProviderPreset,
+    MailRule, NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, OutgoingAttachment, ProviderPreset,
     SaveDraftInput, SendMailRequest, SyncReport, UnreadCounts,
 };
 use q_email_core::oauth::{
@@ -253,6 +253,111 @@ fn get_attachment_blob(
         .db
         .get_attachment_blob(&message_id, &filename)
         .map_err(|e| e.to_string())
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unique_save_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let safe = sanitize_filename(filename);
+    let candidate = dir.join(&safe);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(&safe);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let ext = path.extension().and_then(|s| s.to_str());
+    for idx in 1..=9999 {
+        let next_name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, idx, e),
+            _ => format!("{} ({})", stem, idx),
+        };
+        let p = dir.join(next_name);
+        if !p.exists() {
+            return p;
+        }
+    }
+    dir.join(format!("{}_{}", Uuid::new_v4(), safe))
+}
+
+#[tauri::command]
+fn save_attachment_to_disk(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    message_id: String,
+    filename: String,
+) -> Result<String, String> {
+    let (stored_name, bytes) = state
+        .db
+        .get_attachment_bytes(&message_id, &filename)
+        .map_err(|e| e.to_string())?;
+    let target_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().app_data_dir().map(|d| d.join("downloads")))
+        .map_err(|e| format!("无法获取本地下载目录: {}", e))?;
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("创建下载目录失败: {}", e))?;
+    let dest = unique_save_path(&target_dir, &stored_name);
+    std::fs::write(&dest, &bytes)
+        .map_err(|e| format!("写入本地文件失败: {}", e))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn read_local_file_attachment(path: String) -> Result<OutgoingAttachment, String> {
+    read_local_file_as_attachment(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("仅允许打开 http/https 外部链接".into());
+    }
+    open_system_browser(trimmed)
+}
+
+#[tauri::command]
+fn open_local_path(path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path))
+        .status();
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open")
+        .args(["-R", &path])
+        .status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = {
+        let dir = std::path::Path::new(&path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(&path));
+        std::process::Command::new("xdg-open").arg(dir).status()
+    };
+    status
+        .map(|_| ())
+        .map_err(|e| format!("无法打开本地文件夹: {}", e))
 }
 
 #[tauri::command]
@@ -989,6 +1094,10 @@ pub fn run() {
             list_thread_messages,
             search_messages,
             get_attachment_blob,
+            save_attachment_to_disk,
+            open_local_path,
+            read_local_file_attachment,
+            open_external_url,
             sync_account,
             sync_all_history,
             send_email,

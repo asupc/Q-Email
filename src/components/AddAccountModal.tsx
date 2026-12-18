@@ -248,8 +248,10 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
                     <a
                       key={link.url}
                       href={link.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void mailApi.openExternalUrl(link.url);
+                      }}
                       className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 transition hover:bg-blue-100 dark:border-blue-800/80 dark:bg-blue-950/70 dark:text-blue-300 dark:hover:bg-blue-900/70"
                     >
                       <ExternalLink className="h-3 w-3 shrink-0" />
@@ -376,8 +378,10 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
               {authMethod === "auth_code" && appPasswordLinks[0] && (
                 <a
                   href={appPasswordLinks[0].url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void mailApi.openExternalUrl(appPasswordLinks[0].url);
+                  }}
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
                 >
                   <ExternalLink className="h-3 w-3" />

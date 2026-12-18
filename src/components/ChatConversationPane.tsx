@@ -3,12 +3,15 @@ import DOMPurify from "dompurify";
 import {
   CheckCheck,
   Code2,
+  Download,
   ExternalLink,
+  FolderOpen,
   MessageSquare,
   Paperclip,
   Send,
   Star,
 } from "lucide-react";
+import { mailApi } from "../services/tauriBridge";
 import type { Account, EmailMessage, SendMailRequest } from "../types/mail";
 
 export interface ContactConversation {
@@ -180,11 +183,16 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
 }) => {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
-  const [expandedHtmlIds, setExpandedHtmlIds] = useState<Set<string>>(new Set());
+  const [plainTextIds, setPlainTextIds] = useState<Set<string>>(new Set());
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setExpandedHtmlIds(new Set());
+    setPlainTextIds(new Set());
+    setSavedNotice(null);
+    setDownloadError(null);
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [conversation?.peerEmail, conversation?.messages.length]);
 
@@ -203,13 +211,27 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
     );
   }
 
-  const toggleHtml = (id: string) => {
-    setExpandedHtmlIds((prev) => {
+  const togglePlainMode = (id: string) => {
+    setPlainTextIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
+
+  const handleDownloadAttachment = async (messageId: string, filename: string) => {
+    const key = `${messageId}:${filename}`;
+    setDownloadingKey(key);
+    setDownloadError(null);
+    try {
+      const savedPath = await mailApi.saveAttachmentToDisk(messageId, filename);
+      setSavedNotice(savedPath);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingKey(null);
+    }
   };
 
   const handleSend = async () => {
@@ -286,6 +308,30 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
         </div>
       </div>
 
+      {(savedNotice || downloadError) && (
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-5 py-2 text-xs ${
+            downloadError
+              ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+          }`}
+        >
+          <span className="truncate">
+            {downloadError ? `附件下载失败：${downloadError}` : `附件已保存到：${savedNotice}`}
+          </span>
+          {savedNotice && !downloadError && (
+            <button
+              type="button"
+              onClick={() => void mailApi.revealInFolder(savedNotice)}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-white dark:border-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+            >
+              <FolderOpen className="h-3 w-3" />
+              打开位置
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 聊天气泡流 */}
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
         {conversation.messages.map((msg, idx) => {
@@ -293,7 +339,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
           const prev = idx > 0 ? conversation.messages[idx - 1] : null;
           const showSubject =
             !prev || prev.subject.trim() !== msg.subject.trim();
-          const showHtml = expandedHtmlIds.has(msg.id);
+          const showPlain = plainTextIds.has(msg.id);
           const cleanHtml = msg.bodyHtml
             ? DOMPurify.sanitize(msg.bodyHtml, {
                 USE_PROFILES: { html: true },
@@ -335,7 +381,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
               </div>
 
               <div
-                className={`max-w-[78%] rounded-2xl px-4 py-2.5 shadow-sm ${
+                className={`max-w-[86%] rounded-2xl px-4 py-2.5 shadow-sm ${
                   mine
                     ? "rounded-tr-sm bg-blue-600 text-white"
                     : "rounded-tl-sm border border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -353,7 +399,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                   </div>
                 )}
 
-                {showHtml && cleanHtml ? (
+                {!showPlain && cleanHtml ? (
                   <div
                     className="prose prose-sm max-w-none overflow-x-auto rounded bg-white p-2.5 text-slate-900"
                     dangerouslySetInnerHTML={{ __html: cleanHtml }}
@@ -366,21 +412,31 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
 
                 {msg.attachments.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {msg.attachments.map((att) => (
-                      <span
-                        key={att.filename}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] ${
-                          mine
-                            ? "bg-blue-700/80 text-blue-50"
-                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                        }`}
-                      >
-                        <Paperclip className="h-3 w-3 shrink-0" />
-                        <span className="max-w-[180px] truncate">
-                          {att.filename}
-                        </span>
-                      </span>
-                    ))}
+                    {msg.attachments.map((att) => {
+                      const dlKey = `${msg.id}:${att.filename}`;
+                      const isDl = downloadingKey === dlKey;
+                      return (
+                        <button
+                          key={att.filename}
+                          type="button"
+                          disabled={isDl}
+                          onClick={() => void handleDownloadAttachment(msg.id, att.filename)}
+                          title="点击下载并保存到本地下载文件夹"
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                            mine
+                              ? "bg-blue-700/90 text-blue-50 hover:bg-blue-800"
+                              : "border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-500"
+                          }`}
+                        >
+                          <Paperclip className="h-3 w-3 shrink-0" />
+                          <span className="max-w-[180px] truncate">
+                            {att.filename}
+                          </span>
+                          <Download className="h-3 w-3 shrink-0 opacity-80" />
+                          <span>{isDl ? "保存中..." : "下载"}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -388,7 +444,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                   <div className="mt-1.5 flex justify-end">
                     <button
                       type="button"
-                      onClick={() => toggleHtml(msg.id)}
+                      onClick={() => togglePlainMode(msg.id)}
                       className={`inline-flex items-center gap-1 text-[10.5px] opacity-80 hover:opacity-100 ${
                         mine
                           ? "text-blue-100"
@@ -396,7 +452,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                       }`}
                     >
                       <Code2 className="h-3 w-3" />
-                      {showHtml ? "收起原文" : "查看原文"}
+                      {showPlain ? "查看原文" : "纯文本"}
                     </button>
                   </div>
                 )}

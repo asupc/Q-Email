@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   Eye,
+  FolderOpen,
   FileDown,
   Forward,
   Mail,
@@ -88,6 +89,8 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{
     filename: string;
     contentType: string;
@@ -100,6 +103,8 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setAllowRemoteImages(false);
     setExpandedHistory({});
     setPreviewFile(null);
+    setSavedNotice(null);
+    setDownloadError(null);
     if (!message) {
       setThreadMessages([]);
       return;
@@ -131,20 +136,24 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   const handleDownloadAttachment = async (filename: string, openPreview = false) => {
     if (!message) return;
     setDownloadingName(filename);
+    setDownloadError(null);
     try {
-      const blob = await mailApi.getAttachmentBlob(message.id, filename);
-      const bin = atob(blob.dataBase64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) {
-        bytes[i] = bin.charCodeAt(i);
-      }
       if (openPreview) {
+        const blob = await mailApi.getAttachmentBlob(message.id, filename);
+        const bin = atob(blob.dataBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
         const fileBlob = new Blob([bytes], { type: blob.contentType });
         const url = URL.createObjectURL(fileBlob);
         setPreviewFile({ filename: blob.filename, contentType: blob.contentType, url });
       } else {
-        downloadBlobUrl(blob.filename, blob.contentType, bytes);
+        const savedPath = await mailApi.saveAttachmentToDisk(message.id, filename);
+        setSavedNotice(savedPath);
       }
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : String(err));
     } finally {
       setDownloadingName(null);
     }
@@ -421,7 +430,31 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         )}
 
         {message.attachments.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 space-y-2">
+            {(savedNotice || downloadError) && (
+              <div
+                className={`flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs ${
+                  downloadError
+                    ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                }`}
+              >
+                <span className="truncate">
+                  {downloadError ? `附件下载失败：${downloadError}` : `已保存到本地：${savedNotice}`}
+                </span>
+                {savedNotice && !downloadError && (
+                  <button
+                    type="button"
+                    onClick={() => void mailApi.revealInFolder(savedNotice)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-white dark:border-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    打开位置
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
             {message.attachments.map((att, idx) => {
               const canPreview =
                 att.contentType.startsWith("image/") ||
@@ -459,6 +492,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 </div>
               );
             })}
+            </div>
           </div>
         )}
 
