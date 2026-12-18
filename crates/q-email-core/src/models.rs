@@ -86,6 +86,22 @@ pub struct AttachmentMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AttachmentBlob {
+    pub filename: String,
+    pub content_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmailMessage {
     pub id: String,
     pub account_id: String,
@@ -117,6 +133,8 @@ pub struct SendMailRequest {
     pub subject: String,
     pub body_text: String,
     pub body_html: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,4 +143,22 @@ pub struct SyncReport {
     pub account_id: String,
     pub fetched_count: usize,
     pub synced_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthTokenSet {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub token_type: String,
+    pub expires_at_unix: i64,
+    pub scope: Option<String>,
+    pub client_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleNotification {
+    NewMail { exists: usize },
+    Timeout,
 }

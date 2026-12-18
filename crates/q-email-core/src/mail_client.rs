@@ -1,7 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use chrono::Utc;
-use lettre::message::{header::ContentType, MultiPart, SinglePart};
+use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use mail_parser::{MessageParser, MimeHeaders};
@@ -9,17 +12,32 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
-use crate::models::{Account, AttachmentMeta, AuthMethod, EmailMessage, SendMailRequest};
+use crate::models::{
+    Account, AttachmentMeta, AuthMethod, EmailMessage, IdleNotification, SendMailRequest,
+};
 use crate::oauth::build_xoauth2_token;
 use crate::{MailError, Result};
+
+pub struct ExtractedAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct ParsedEmailBundle {
+    pub message: EmailMessage,
+    pub attachments: Vec<ExtractedAttachment>,
+}
 
 /// 构建纯 Rustls TLS 连接器（内置 Mozilla 根证书，零 OpenSSL 依赖）
 fn build_tls_connector() -> TlsConnector {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[allow(deprecated)]
     let config = ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -52,11 +70,13 @@ impl ImapSession {
             writer: w,
             tag_seq: 0,
         };
-        // 读取服务端 Greeting
         let mut greeting = String::new();
         session.reader.read_line(&mut greeting).await?;
         if !greeting.starts_with("* OK") {
-            return Err(MailError::Imap(format!("异常的服务端欢迎语: {}", greeting.trim())));
+            return Err(MailError::Imap(format!(
+                "异常的服务端欢迎语: {}",
+                greeting.trim()
+            )));
         }
         Ok(session)
     }
@@ -80,7 +100,11 @@ impl ImapSession {
                 if status.starts_with("OK") {
                     break;
                 }
-                return Err(MailError::Imap(format!("命令失败 [{}]: {}", cmd.split_whitespace().next().unwrap_or(""), status)));
+                return Err(MailError::Imap(format!(
+                    "命令失败 [{}]: {}",
+                    cmd.split_whitespace().next().unwrap_or(""),
+                    status
+                )));
             }
             lines.push(line);
         }
@@ -95,40 +119,29 @@ impl ImapSession {
                     .await?;
             }
             AuthMethod::AuthCode | AuthMethod::Password => {
-                let cmd = format!(
-                    "LOGIN {} {}",
-                    quote_imap(&account.email),
-                    quote_imap(secret)
-                );
+                let cmd = format!("LOGIN {} {}", quote_imap(&account.email), quote_imap(secret));
                 self.command(&cmd).await?;
             }
         }
 
-        // 网易 163/126/yeah.net 强制要求 RFC 2971 IMAP ID，否则 EXAMINE/SELECT 会报 Unsafe Login
+        // 网易 163/126/yeah.net 强制要求 RFC 2971 IMAP ID
         if account.requires_imap_id {
             let _ = self
                 .command(
-                    r#"ID ("name" "Q-Email" "version" "0.1.0" "vendor" "Q-Email" "contact" "dev@q-email.local")"#,
+                    r#"ID ("name" "Q-Email" "version" "0.2.0" "vendor" "Q-Email" "contact" "dev@q-email.local")"#,
                 )
                 .await;
         }
         Ok(())
     }
 
-    async fn fetch_recent_inbox(&mut self, account: &Account, limit: usize) -> Result<Vec<EmailMessage>> {
+    async fn fetch_recent_inbox(
+        &mut self,
+        account: &Account,
+        limit: usize,
+    ) -> Result<Vec<ParsedEmailBundle>> {
         let select_lines = self.command("SELECT INBOX").await?;
-        let exists = select_lines
-            .iter()
-            .find_map(|l| {
-                let parts: Vec<&str> = l.split_whitespace().collect();
-                if parts.len() >= 3 && parts[0] == "*" && parts[2].eq_ignore_ascii_case("EXISTS") {
-                    parts[1].parse::<usize>().ok()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-
+        let exists = parse_exists_count(&select_lines).unwrap_or(0);
         if exists == 0 {
             return Ok(vec![]);
         }
@@ -140,7 +153,7 @@ impl ImapSession {
             .await?;
 
         let raw_blob = raw_lines.concat();
-        let mut messages = Vec::new();
+        let mut bundles = Vec::new();
         for (idx, chunk) in raw_blob.split("* ").enumerate() {
             if !chunk.contains("FETCH") {
                 continue;
@@ -151,15 +164,80 @@ impl ImapSession {
                 let is_read = header_meta.contains("\\Seen");
                 let is_starred = header_meta.contains("\\Flagged");
                 let mime_bytes = chunk[body_start + 2..].as_bytes();
-                let parsed = parse_raw_mime(account, uid, is_read, is_starred, mime_bytes);
-                messages.push(parsed);
+                let bundle =
+                    parse_raw_mime_with_attachments(account, uid, is_read, is_starred, mime_bytes);
+                bundles.push(bundle);
             }
         }
-        Ok(messages)
+        Ok(bundles)
+    }
+
+    /// RFC 2177 IMAP IDLE：进入长连接等待新邮件推送（`* N EXISTS`）或超时退出
+    async fn idle_once(&mut self, wait_secs: u64) -> Result<IdleNotification> {
+        self.command("SELECT INBOX").await?;
+        self.tag_seq += 1;
+        let tag = format!("A{:04}", self.tag_seq);
+        self.writer
+            .write_all(format!("{} IDLE\r\n", tag).as_bytes())
+            .await?;
+        self.writer.flush().await?;
+
+        let mut continuation = String::new();
+        self.reader.read_line(&mut continuation).await?;
+        if !continuation.starts_with('+') {
+            return Err(MailError::Imap(format!(
+                "服务端不支持 IDLE 推送: {}",
+                continuation.trim()
+            )));
+        }
+
+        let mut result = IdleNotification::Timeout;
+        let wait_result = timeout(Duration::from_secs(wait_secs), async {
+            loop {
+                let mut line = String::new();
+                let n = self.reader.read_line(&mut line).await?;
+                if n == 0 {
+                    return Err(MailError::Imap("IDLE 连接断开".into()));
+                }
+                if let Some(cnt) = parse_exists_line(&line) {
+                    return Ok(IdleNotification::NewMail { exists: cnt });
+                }
+            }
+        })
+        .await;
+
+        if let Ok(inner) = wait_result {
+            result = inner?;
+        }
+
+        // 退出 IDLE 模式
+        self.writer.write_all(b"DONE\r\n").await?;
+        self.writer.flush().await?;
+        loop {
+            let mut line = String::new();
+            let n = self.reader.read_line(&mut line).await?;
+            if n == 0 || line.starts_with(&tag) {
+                break;
+            }
+        }
+        Ok(result)
     }
 
     async fn logout(&mut self) {
         let _ = self.command("LOGOUT").await;
+    }
+}
+
+fn parse_exists_count(lines: &[String]) -> Option<usize> {
+    lines.iter().find_map(|l| parse_exists_line(l))
+}
+
+fn parse_exists_line(line: &str) -> Option<usize> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() >= 3 && parts[0] == "*" && parts[2].eq_ignore_ascii_case("EXISTS") {
+        parts[1].parse::<usize>().ok()
+    } else {
+        None
     }
 }
 
@@ -177,14 +255,14 @@ fn extract_uid(meta: &str) -> Option<i64> {
         .ok()
 }
 
-/// 使用 mail-parser 解析多编码（UTF-8/GBK/GB18030）与嵌套附件 MIME 报文
-pub fn parse_raw_mime(
+/// 解析多编码 MIME 报文并提取真实附件字节
+pub fn parse_raw_mime_with_attachments(
     account: &Account,
     uid: i64,
     is_read: bool,
     is_starred: bool,
     raw: &[u8],
-) -> EmailMessage {
+) -> ParsedEmailBundle {
     let parser = MessageParser::default();
     if let Some(parsed) = parser.parse(raw) {
         let subject = parsed.subject().unwrap_or("(无主题)").to_string();
@@ -193,7 +271,10 @@ pub fn parse_raw_mime(
             .and_then(|addrs| addrs.first())
             .map(|a| {
                 let email = a.address().unwrap_or("unknown@local").to_string();
-                let name = a.name().map(|n| n.to_string()).unwrap_or_else(|| email.clone());
+                let name = a
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| email.clone());
                 (name, email)
             })
             .unwrap_or_else(|| ("未知发件人".into(), "unknown@local".into()));
@@ -228,17 +309,29 @@ pub fn parse_raw_mime(
             .take(140)
             .collect();
 
-        let attachments: Vec<AttachmentMeta> = parsed
-            .attachments()
-            .map(|att| AttachmentMeta {
-                filename: att.attachment_name().unwrap_or("attachment.bin").to_string(),
-                content_type: att
-                    .content_type()
-                    .map(|ct| format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("octet-stream")))
-                    .unwrap_or_else(|| "application/octet-stream".into()),
-                size_bytes: att.len(),
-            })
-            .collect();
+        let mut meta_list = Vec::new();
+        let mut extracted = Vec::new();
+        for att in parsed.attachments() {
+            let filename = att
+                .attachment_name()
+                .unwrap_or("attachment.bin")
+                .to_string();
+            let content_type = att
+                .content_type()
+                .map(|ct| format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("octet-stream")))
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let bytes = att.contents().to_vec();
+            meta_list.push(AttachmentMeta {
+                filename: filename.clone(),
+                content_type: content_type.clone(),
+                size_bytes: bytes.len(),
+            });
+            extracted.push(ExtractedAttachment {
+                filename,
+                content_type,
+                bytes,
+            });
+        }
 
         let date_iso = parsed
             .date()
@@ -250,53 +343,58 @@ pub fn parse_raw_mime(
             .clone()
             .unwrap_or_else(|| format!("{}-{}", account.id, uid));
 
-        return EmailMessage {
+        return ParsedEmailBundle {
+            message: EmailMessage {
+                id: Uuid::new_v4().to_string(),
+                account_id: account.id.clone(),
+                folder_role: "inbox".into(),
+                uid,
+                message_id_header,
+                thread_id,
+                subject,
+                from_name,
+                from_email,
+                to_recipients,
+                cc_recipients,
+                snippet,
+                body_text,
+                body_html,
+                date_iso,
+                is_read,
+                is_starred,
+                has_attachments: !meta_list.is_empty(),
+                attachments: meta_list,
+            },
+            attachments: extracted,
+        };
+    }
+
+    ParsedEmailBundle {
+        message: EmailMessage {
             id: Uuid::new_v4().to_string(),
             account_id: account.id.clone(),
             folder_role: "inbox".into(),
             uid,
-            message_id_header,
-            thread_id,
-            subject,
-            from_name,
-            from_email,
-            to_recipients,
-            cc_recipients,
-            snippet,
-            body_text,
-            body_html,
-            date_iso,
+            message_id_header: None,
+            thread_id: format!("{}-{}", account.id, uid),
+            subject: "(报文解析降级)".into(),
+            from_name: "未知发件人".into(),
+            from_email: "unknown@local".into(),
+            to_recipients: account.email.clone(),
+            cc_recipients: String::new(),
+            snippet: String::from_utf8_lossy(raw).chars().take(120).collect(),
+            body_text: String::from_utf8_lossy(raw).into_owned(),
+            body_html: None,
+            date_iso: Utc::now().to_rfc3339(),
             is_read,
             is_starred,
-            has_attachments: !attachments.is_empty(),
-            attachments,
-        };
-    }
-
-    EmailMessage {
-        id: Uuid::new_v4().to_string(),
-        account_id: account.id.clone(),
-        folder_role: "inbox".into(),
-        uid,
-        message_id_header: None,
-        thread_id: format!("{}-{}", account.id, uid),
-        subject: "(报文解析降级)".into(),
-        from_name: "未知发件人".into(),
-        from_email: "unknown@local".into(),
-        to_recipients: account.email.clone(),
-        cc_recipients: String::new(),
-        snippet: String::from_utf8_lossy(raw).chars().take(120).collect(),
-        body_text: String::from_utf8_lossy(raw).into_owned(),
-        body_html: None,
-        date_iso: Utc::now().to_rfc3339(),
-        is_read,
-        is_starred,
-        has_attachments: false,
+            has_attachments: false,
+            attachments: vec![],
+        },
         attachments: vec![],
     }
 }
 
-/// 验证账号 IMAP 连接与鉴权是否成功
 pub async fn test_imap_connection(account: &Account, secret: &str) -> Result<()> {
     let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
     session.login(account, secret).await?;
@@ -305,16 +403,32 @@ pub async fn test_imap_connection(account: &Account, secret: &str) -> Result<()>
     Ok(())
 }
 
-/// 同步收件箱最近 N 封邮件
-pub async fn sync_inbox(account: &Account, secret: &str, limit: usize) -> Result<Vec<EmailMessage>> {
+pub async fn sync_inbox_with_attachments(
+    account: &Account,
+    secret: &str,
+    limit: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
     let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
     session.login(account, secret).await?;
-    let msgs = session.fetch_recent_inbox(account, limit).await?;
+    let bundles = session.fetch_recent_inbox(account, limit).await?;
     session.logout().await;
-    Ok(msgs)
+    Ok(bundles)
 }
 
-/// 通过 lettre 异步 SMTP 发送邮件（支持 TLS 465、STARTTLS 587 及 XOAUTH2/授权码）
+/// 单轮 IMAP IDLE 推送监听（默认 25 秒心跳，便于上层循环与断线重连）
+pub async fn idle_wait_once(
+    account: &Account,
+    secret: &str,
+    timeout_secs: u64,
+) -> Result<IdleNotification> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let note = session.idle_once(timeout_secs).await?;
+    session.logout().await;
+    Ok(note)
+}
+
+/// 通过 lettre 异步 SMTP 发送邮件（支持纯文本、HTML 富文本与多附件）
 pub async fn send_smtp_email(
     account: &Account,
     secret: &str,
@@ -346,26 +460,43 @@ pub async fn send_smtp_email(
         }
     }
 
-    let email = if let Some(html) = &req.body_html {
-        builder
-            .multipart(
-                MultiPart::alternative()
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ContentType::TEXT_PLAIN)
-                            .body(req.body_text.clone()),
-                    )
-                    .singlepart(
-                        SinglePart::builder()
-                            .header(ContentType::TEXT_HTML)
-                            .body(html.clone()),
-                    ),
+    let body_part = if let Some(html) = &req.body_html {
+        MultiPart::alternative()
+            .singlepart(
+                SinglePart::builder()
+                    .header(ContentType::TEXT_PLAIN)
+                    .body(req.body_text.clone()),
             )
+            .singlepart(
+                SinglePart::builder()
+                    .header(ContentType::TEXT_HTML)
+                    .body(html.clone()),
+            )
+    } else {
+        MultiPart::alternative().singlepart(
+            SinglePart::builder()
+                .header(ContentType::TEXT_PLAIN)
+                .body(req.body_text.clone()),
+        )
+    };
+
+    let email = if req.attachments.is_empty() {
+        builder
+            .multipart(body_part)
             .map_err(|e| MailError::Smtp(e.to_string()))?
     } else {
+        let mut mixed = MultiPart::mixed().multipart(body_part);
+        for att in &req.attachments {
+            let raw_bytes = STANDARD
+                .decode(&att.data_base64)
+                .map_err(|e| MailError::InvalidInput(format!("附件 Base64 解码失败: {}", e)))?;
+            let ct = ContentType::parse(&att.content_type)
+                .unwrap_or_else(|_| ContentType::parse("application/octet-stream").unwrap());
+            let part = Attachment::new(att.filename.clone()).body(raw_bytes, ct);
+            mixed = mixed.singlepart(part);
+        }
         builder
-            .header(ContentType::TEXT_PLAIN)
-            .body(req.body_text.clone())
+            .multipart(mixed)
             .map_err(|e| MailError::Smtp(e.to_string()))?
     };
 
@@ -396,7 +527,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_utf8_mime_correctly() {
+    fn parses_multipart_mime_with_attachment_payload() {
         let acc = Account {
             id: "acc-1".into(),
             provider_id: "qq".into(),
@@ -413,10 +544,32 @@ mod tests {
             last_synced_at: None,
             created_at: Utc::now().to_rfc3339(),
         };
-        let raw = b"From: Alice <alice@163.com>\r\nTo: me@qq.com\r\nSubject: Hello Q-Email\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nWelcome to Q-Email desktop client!";
-        let msg = parse_raw_mime(&acc, 42, false, false, raw);
-        assert_eq!(msg.subject, "Hello Q-Email");
-        assert_eq!(msg.from_email, "alice@163.com");
-        assert!(msg.body_text.contains("Welcome to Q-Email"));
+        let raw = concat!(
+            "From: Alice <alice@163.com>\r\n",
+            "To: me@qq.com\r\n",
+            "Subject: Report Attached\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"B123\"\r\n\r\n",
+            "--B123\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Please see attached report.\r\n",
+            "--B123\r\n",
+            "Content-Type: text/plain; name=\"note.txt\"\r\n",
+            "Content-Disposition: attachment; filename=\"note.txt\"\r\n\r\n",
+            "Q-Email Phase 2 Attachment!\r\n",
+            "--B123--\r\n"
+        );
+        let bundle = parse_raw_mime_with_attachments(&acc, 77, false, false, raw.as_bytes());
+        assert_eq!(bundle.message.subject, "Report Attached");
+        assert!(bundle.message.has_attachments);
+        assert_eq!(bundle.attachments.len(), 1);
+        assert_eq!(bundle.attachments[0].filename, "note.txt");
+        assert_eq!(bundle.attachments[0].bytes, b"Q-Email Phase 2 Attachment!");
+    }
+
+    #[test]
+    fn parses_imap_idle_exists_response() {
+        assert_eq!(parse_exists_line("* 42 EXISTS\r\n"), Some(42));
+        assert_eq!(parse_exists_line("* OK Still here\r\n"), None);
     }
 }

@@ -56,6 +56,18 @@ export interface AttachmentMeta {
   sizeBytes: number;
 }
 
+export interface AttachmentBlob {
+  filename: string;
+  contentType: string;
+  dataBase64: string;
+}
+
+export interface OutgoingAttachment {
+  filename: string;
+  contentType: string;
+  dataBase64: string;
+}
+
 export interface EmailMessage {
   id: string;
   accountId: string;
@@ -85,6 +97,7 @@ export interface SendMailRequest {
   subject: string;
   bodyText: string;
   bodyHtml?: string | null;
+  attachments: OutgoingAttachment[];
 }
 
 export interface SyncReport {

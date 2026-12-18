@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { X, CheckCircle2, Info, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ExternalLink, Info, ShieldCheck, X } from "lucide-react";
 import { matchProviderLocally } from "../data/providers";
+import { mailApi } from "../services/tauriBridge";
 import type { NewAccountInput, ProviderPreset } from "../types/mail";
 
 interface AddAccountModalProps {
@@ -18,6 +19,8 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [secret, setSecret] = useState("");
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthLoading, setOauthLoading] = useState(false);
   const [imapHost, setImapHost] = useState(providers[0].imapHost);
   const [imapPort, setImapPort] = useState(providers[0].imapPort);
   const [smtpHost, setSmtpHost] = useState(providers[0].smtpHost);
@@ -42,11 +45,31 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
     }
   };
 
+  const handleOAuthAuthorize = async () => {
+    setError(null);
+    if (!oauthClientId.trim()) {
+      setError("请先填写已注册的 OAuth 2.0 Client ID（Microsoft Entra 或 Google Cloud）");
+      return;
+    }
+    setOauthLoading(true);
+    try {
+      const tokenJson = await mailApi.startOAuthLogin(
+        selected.id,
+        oauthClientId.trim()
+      );
+      setSecret(tokenJson);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOauthLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!email.trim() || !secret.trim()) {
-      setError("请填写邮箱地址与授权码 / 访问令牌");
+      setError("请填写邮箱地址并完成授权或填写授权码");
       return;
     }
     setSubmitting(true);
@@ -96,7 +119,6 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 px-6 py-5">
-          {/* Provider chips */}
           <div>
             <label className="mb-2 block text-xs font-semibold text-slate-700">
               选择邮箱平台（输入邮箱后也会自动切换）
@@ -126,7 +148,6 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
             </div>
           </div>
 
-          {/* Provider guidance */}
           <div className="flex items-start gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-700">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
             <div>
@@ -151,7 +172,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
                 required
                 value={email}
                 onChange={(e) => handleEmailChange(e.target.value)}
-                placeholder="name@qq.com / name@163.com"
+                placeholder="name@qq.com / name@outlook.com"
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
               />
             </div>
@@ -169,10 +190,41 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
             </div>
           </div>
 
+          {selected.authMethod === "oauth2" && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800">
+                  OAuth 2.0 (PKCE) 系统浏览器一键授权
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  127.0.0.1 Loopback
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={oauthClientId}
+                  onChange={(e) => setOauthClientId(e.target.value)}
+                  placeholder="输入 Entra ID / Google Cloud Client ID"
+                  className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-blue-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={oauthLoading}
+                  onClick={() => void handleOAuthAuthorize()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {oauthLoading ? "等待浏览器回调..." : "浏览器授权"}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
               {selected.authMethod === "oauth2"
-                ? "OAuth 2.0 Access Token 或应用专用密码"
+                ? "OAuth 2.0 令牌 JSON（授权后自动填充）或应用专用密码"
                 : "客户端授权码 / 专用密码"}
             </label>
             <input
@@ -180,12 +232,11 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
               required
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
-              placeholder="请输入平台生成的 16 位授权码或 OAuth2 令牌"
+              placeholder="请输入平台生成的 16 位授权码或通过上方按钮获取 OAuth2 令牌"
               className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>
 
-          {/* Server Settings */}
           <div className="grid grid-cols-4 gap-2.5">
             <div className="col-span-3">
               <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -252,7 +303,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
           <div className="flex items-center justify-between border-t border-slate-100 pt-4">
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              纯本地直连，无任何云端中转服务器
+              纯本地直连，令牌过期自动静默刷新
             </span>
             <div className="flex items-center gap-2">
               <button

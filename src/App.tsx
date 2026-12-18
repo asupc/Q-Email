@@ -3,14 +3,15 @@ import {
   FileText,
   Inbox,
   Layers,
+  Paperclip,
   PenSquare,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Send,
   Star,
   Trash2,
-  Paperclip,
 } from "lucide-react";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { ComposeModal } from "./components/ComposeModal";
@@ -45,6 +46,7 @@ export default function App() {
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [idleActive, setIdleActive] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
@@ -80,8 +82,34 @@ export default function App() {
       setProviders(pList);
       setAccounts(aList);
       await loadMessages(null, "inbox", "");
+      for (const acc of aList) {
+        await mailApi.startIdleWatch(acc.id);
+      }
+      if (aList.length > 0) setIdleActive(true);
     })();
   }, []);
+
+  // 订阅后台 IMAP IDLE 实时推送事件
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void mailApi
+      .onNewMailEvent(async ({ accountId }) => {
+        setStatusBanner("检测到新邮件到达，正在自动同步...");
+        try {
+          await mailApi.syncAccount(accountId);
+          await loadMessages(selectedAccountId, folderRole, searchQuery);
+          setStatusBanner("新邮件已实时同步");
+        } catch {
+          setStatusBanner("实时推送同步失败，请稍后手动重试");
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -90,7 +118,6 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
 
-  // 键盘快捷键：J/K 上下切换邮件，Ctrl+K 聚焦搜索框
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -151,7 +178,9 @@ export default function App() {
     const created = await mailApi.addAccount(input, verifyConnection);
     setAccounts((prev) => [...prev, created]);
     setSelectedAccountId(created.id);
-    setStatusBanner(`已接入账号：${created.email}`);
+    await mailApi.startIdleWatch(created.id);
+    setIdleActive(true);
+    setStatusBanner(`已接入账号并开启 IDLE 推送：${created.email}`);
   };
 
   const handleSend = async (req: SendMailRequest) => {
@@ -195,7 +224,6 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900">
-      {/* Top Title / Search Bar */}
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-[#F3F5F8] px-4">
         <div className="flex items-center gap-2.5">
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-xs font-bold text-white">
@@ -204,9 +232,15 @@ export default function App() {
           <span className="text-sm font-bold tracking-tight text-slate-900">
             Q-Email
           </span>
-          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-            dev
-          </span>
+          {idleActive && (
+            <span
+              title="IMAP IDLE 后台实时推送已启用"
+              className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+            >
+              <Radio className="h-3 w-3" />
+              IDLE
+            </span>
+          )}
         </div>
 
         <div className="relative w-full max-w-md">
@@ -247,9 +281,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main 4-Zone 3-Pane Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Zone 1: Account Rail */}
         <aside className="flex w-14 shrink-0 flex-col items-center gap-2.5 border-r border-slate-200 bg-[#EAEFF5] py-3">
           <button
             type="button"
@@ -275,7 +307,9 @@ export default function App() {
                 onClick={() => setSelectedAccountId(acc.id)}
                 title={`${acc.displayName} (${acc.email})`}
                 className={`relative flex h-9 w-9 items-center justify-center rounded-lg text-xs font-bold text-white transition ${
-                  active ? "ring-2 ring-blue-600 ring-offset-2" : "opacity-85 hover:opacity-100"
+                  active
+                    ? "ring-2 ring-blue-600 ring-offset-2"
+                    : "opacity-85 hover:opacity-100"
                 }`}
                 style={{ backgroundColor: acc.accentColor }}
               >
@@ -294,7 +328,6 @@ export default function App() {
           </button>
         </aside>
 
-        {/* Zone 2: Folder Sidebar */}
         <nav className="flex w-48 shrink-0 flex-col border-r border-slate-200 bg-[#F7F9FC] px-2.5 py-3">
           <div className="mb-2 px-2 text-xs font-semibold text-slate-500">
             {selectedAccountId
@@ -329,7 +362,6 @@ export default function App() {
           )}
         </nav>
 
-        {/* Zone 3: Message List */}
         <section className="flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
             <span className="text-xs font-semibold text-slate-700">
@@ -341,7 +373,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+          <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
             {messages.length === 0 ? (
               <div className="px-4 py-12 text-center text-xs text-slate-400">
                 当前视图暂无邮件
@@ -356,9 +388,7 @@ export default function App() {
                     type="button"
                     onClick={() => void handleSelectMessage(msg)}
                     className={`relative flex w-full flex-col gap-1 px-4 py-3 text-left transition ${
-                      active
-                        ? "bg-blue-50/90"
-                        : "hover:bg-slate-50"
+                      active ? "bg-blue-50/90" : "hover:bg-slate-50"
                     }`}
                   >
                     {acc && (
@@ -411,7 +441,6 @@ export default function App() {
           </div>
         </section>
 
-        {/* Zone 4: Reading Pane */}
         <ReadingPane
           message={activeMessage}
           account={

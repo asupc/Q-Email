@@ -1,14 +1,16 @@
 import React, { useMemo, useState } from "react";
 import DOMPurify from "dompurify";
 import {
+  Download,
+  Mail,
+  MailOpen,
   Paperclip,
   Reply,
   ShieldAlert,
   Star,
   Trash2,
-  MailOpen,
-  Mail,
 } from "lucide-react";
+import { mailApi } from "../services/tauriBridge";
 import type { Account, EmailMessage } from "../types/mail";
 
 interface ReadingPaneProps {
@@ -35,6 +37,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onDelete,
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
 
   const sanitizedHtml = useMemo(() => {
     if (!message?.bodyHtml) return null;
@@ -44,12 +47,35 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
     });
     if (allowRemoteImages) return clean;
-    // 默认阻断外部图片像素追踪
     return clean.replace(
       /<img\b[^>]*\bsrc=["']https?:\/\/[^"']+["'][^>]*>/gi,
       '<span style="display:inline-block;padding:2px 8px;border:1px dashed #94a3b8;color:#475569;font-size:12px;">[已拦截外部图片]</span>'
     );
   }, [message?.bodyHtml, allowRemoteImages]);
+
+  const handleDownloadAttachment = async (filename: string) => {
+    if (!message) return;
+    setDownloadingName(filename);
+    try {
+      const blob = await mailApi.getAttachmentBlob(message.id, filename);
+      const bin = atob(blob.dataBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const fileBlob = new Blob([bytes], { type: blob.contentType });
+      const url = URL.createObjectURL(fileBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = blob.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingName(null);
+    }
+  };
 
   if (!message) {
     return (
@@ -69,7 +95,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   return (
     <section className="flex flex-1 flex-col overflow-hidden bg-white">
-      {/* Toolbar */}
       <div className="flex items-center justify-between border-b border-slate-200 px-6 py-3">
         <div className="flex items-center gap-2">
           <button
@@ -138,7 +163,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         )}
       </div>
 
-      {/* Header & Body */}
       <div className="flex-1 overflow-y-auto px-7 py-6">
         <h1 className="text-xl font-bold leading-snug text-slate-900">
           {message.subject}
@@ -186,16 +210,20 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         {message.attachments.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
             {message.attachments.map((att, idx) => (
-              <div
+              <button
                 key={`${att.filename}-${idx}`}
-                className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700"
+                type="button"
+                disabled={downloadingName === att.filename}
+                onClick={() => void handleDownloadAttachment(att.filename)}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 transition hover:border-blue-400 hover:bg-blue-50"
               >
                 <Paperclip className="h-3.5 w-3.5 text-slate-500" />
                 <span className="font-medium">{att.filename}</span>
                 <span className="font-mono text-[11px] text-slate-400">
                   {formatBytes(att.sizeBytes)}
                 </span>
-              </div>
+                <Download className="h-3.5 w-3.5 text-blue-600" />
+              </button>
             ))}
           </div>
         )}

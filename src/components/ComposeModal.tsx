@@ -1,6 +1,20 @@
-import React, { useState } from "react";
-import { Send, X } from "lucide-react";
-import type { Account, EmailMessage, SendMailRequest } from "../types/mail";
+import React, { useRef, useState } from "react";
+import {
+  Bold,
+  Italic,
+  List,
+  ListOrdered,
+  Paperclip,
+  Send,
+  Underline,
+  X,
+} from "lucide-react";
+import type {
+  Account,
+  EmailMessage,
+  OutgoingAttachment,
+  SendMailRequest,
+} from "../types/mail";
 
 interface ComposeModalProps {
   accounts: Account[];
@@ -8,6 +22,19 @@ interface ComposeModalProps {
   replyTo?: EmailMessage | null;
   onClose: () => void;
   onSend: (req: SendMailRequest) => Promise<void>;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 export const ComposeModal: React.FC<ComposeModalProps> = ({
@@ -29,13 +56,38 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         : `Re: ${replyTo.subject}`
       : ""
   );
-  const [bodyText, setBodyText] = useState(
-    replyTo
-      ? `\n\n--- 原始邮件 (${replyTo.fromName} <${replyTo.fromEmail}>) ---\n${replyTo.bodyText}`
-      : ""
-  );
+  const [attachments, setAttachments] = useState<OutgoingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const initialText = replyTo
+    ? `<br><br><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#475569;">--- 原始邮件 (${replyTo.fromName} &lt;${replyTo.fromEmail}&gt;) ---<br>${replyTo.bodyText.replace(/\n/g, "<br>")}</blockquote>`
+    : "";
+
+  const execFmt = (cmd: string) => {
+    editorRef.current?.focus();
+    document.execCommand(cmd, false);
+  };
+
+  const handleFilesSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    const loaded: OutgoingAttachment[] = [];
+    for (const f of files) {
+      const b64 = await fileToBase64(f);
+      loaded.push({
+        filename: f.name,
+        contentType: f.type || "application/octet-stream",
+        dataBase64: b64,
+      });
+    }
+    setAttachments((prev) => [...prev, ...loaded]);
+    e.target.value = "";
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,6 +110,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       return;
     }
 
+    const htmlContent = editorRef.current?.innerHTML ?? "";
+    const plainContent = editorRef.current?.innerText ?? "";
+
     setSending(true);
     try {
       await onSend({
@@ -65,8 +120,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
         to: toList,
         cc: ccList,
         subject: subject.trim() || "(无主题)",
-        bodyText,
-        bodyHtml: null,
+        bodyText: plainContent,
+        bodyHtml: htmlContent.trim() ? htmlContent : null,
+        attachments,
       });
       onClose();
     } catch (err) {
@@ -142,13 +198,101 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             />
           </div>
 
-          <textarea
-            rows={10}
-            value={bodyText}
-            onChange={(e) => setBodyText(e.target.value)}
-            placeholder="输入邮件正文..."
-            className="w-full resize-none rounded-md border border-slate-200 p-3 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none"
+          {/* Rich Text Formatting Toolbar */}
+          <div className="flex items-center justify-between rounded-t-md border border-b-0 border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => execFmt("bold")}
+                title="加粗"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+              >
+                <Bold className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => execFmt("italic")}
+                title="斜体"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+              >
+                <Italic className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => execFmt("underline")}
+                title="下划线"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+              >
+                <Underline className="h-3.5 w-3.5" />
+              </button>
+              <span className="mx-1 h-4 w-px bg-slate-300" />
+              <button
+                type="button"
+                onClick={() => execFmt("insertUnorderedList")}
+                title="无序列表"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => execFmt("insertOrderedList")}
+                title="有序列表"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-200/70"
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                onChange={(e) => void handleFilesSelected(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70"
+              >
+                <Paperclip className="h-3.5 w-3.5" />
+                添加附件
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            dangerouslySetInnerHTML={{ __html: initialText }}
+            className="min-h-[200px] max-h-[280px] overflow-y-auto rounded-b-md border border-slate-200 p-3 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none"
           />
+
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {attachments.map((att, i) => (
+                <span
+                  key={`${att.filename}-${i}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
+                >
+                  <Paperclip className="h-3 w-3 text-slate-400" />
+                  <span className="max-w-[180px] truncate">{att.filename}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((_, idx) => idx !== i))
+                    }
+                    className="text-slate-400 hover:text-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
 
           {error && (
             <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">

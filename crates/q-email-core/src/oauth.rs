@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use chrono::Utc;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 
+use crate::models::OAuthTokenSet;
 use crate::{MailError, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,6 +17,15 @@ pub struct PkceChallenge {
     pub code_verifier: String,
     pub code_challenge: String,
     pub state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTokenResponse {
+    access_token: String,
+    refresh_token: Option<String>,
+    token_type: Option<String>,
+    expires_in: Option<i64>,
+    scope: Option<String>,
 }
 
 /// 生成符合 RFC 7636 规范的 OAuth 2.0 PKCE 验证码与 S256 摘要
@@ -41,6 +52,11 @@ pub fn generate_pkce() -> PkceChallenge {
 pub fn build_xoauth2_token(email: &str, access_token: &str) -> String {
     let raw = format!("user={}\x01auth=Bearer {}\x01\x01", email, access_token);
     STANDARD.encode(raw.as_bytes())
+}
+
+/// 判断 OAuth2 Access Token 是否已过期或将在 120 秒内过期
+pub fn is_token_expiring_soon(token: &OAuthTokenSet) -> bool {
+    Utc::now().timestamp() + 120 >= token.expires_at_unix
 }
 
 /// 构造带 PKCE 参数的浏览器 OAuth2 授权 URL
@@ -121,6 +137,106 @@ pub async fn wait_for_oauth_callback(
     code.ok_or_else(|| MailError::OAuth("回调中缺少 authorization code".into()))
 }
 
+/// 用 Authorization Code + PKCE code_verifier 向厂商令牌端点换取 Access Token 与 Refresh Token
+pub async fn exchange_code_for_token(
+    token_endpoint: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    code: &str,
+    redirect_uri: &str,
+    code_verifier: &str,
+) -> Result<OAuthTokenSet> {
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", client_id),
+        ("code", code),
+        ("redirect_uri", redirect_uri),
+        ("code_verifier", code_verifier),
+    ];
+    if let Some(sec) = client_secret.filter(|s| !s.trim().is_empty()) {
+        form.push(("client_secret", sec));
+    }
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(token_endpoint)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| MailError::OAuth(format!("令牌交换网络请求失败: {}", e)))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(MailError::OAuth(format!(
+            "令牌交换被拒绝 ({}): {}",
+            status, body
+        )));
+    }
+
+    let raw: RawTokenResponse = resp
+        .json()
+        .await
+        .map_err(|e| MailError::OAuth(format!("令牌响应 JSON 解析失败: {}", e)))?;
+    Ok(into_token_set(raw, client_id, None))
+}
+
+/// 使用 Refresh Token 静默刷新过期的 Access Token
+pub async fn refresh_access_token(
+    token_endpoint: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    refresh_token: &str,
+) -> Result<OAuthTokenSet> {
+    let mut form = vec![
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id),
+        ("refresh_token", refresh_token),
+    ];
+    if let Some(sec) = client_secret.filter(|s| !s.trim().is_empty()) {
+        form.push(("client_secret", sec));
+    }
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(token_endpoint)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| MailError::OAuth(format!("静默刷新令牌网络失败: {}", e)))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(MailError::OAuth(format!(
+            "静默刷新令牌失败 ({}): {}",
+            status, body
+        )));
+    }
+
+    let raw: RawTokenResponse = resp
+        .json()
+        .await
+        .map_err(|e| MailError::OAuth(format!("刷新响应 JSON 解析失败: {}", e)))?;
+    Ok(into_token_set(raw, client_id, Some(refresh_token.to_string())))
+}
+
+fn into_token_set(
+    raw: RawTokenResponse,
+    client_id: &str,
+    fallback_refresh: Option<String>,
+) -> OAuthTokenSet {
+    let expires_in = raw.expires_in.unwrap_or(3600);
+    OAuthTokenSet {
+        access_token: raw.access_token,
+        refresh_token: raw.refresh_token.or(fallback_refresh),
+        token_type: raw.token_type.unwrap_or_else(|| "Bearer".into()),
+        expires_at_unix: Utc::now().timestamp() + expires_in,
+        scope: raw.scope,
+        client_id: client_id.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +249,28 @@ mod tests {
 
         let token = build_xoauth2_token("user@outlook.com", "eyJhbGciOi...");
         let decoded = String::from_utf8(STANDARD.decode(token).unwrap()).unwrap();
-        assert_eq!(decoded, "user=user@outlook.com\x01auth=Bearer eyJhbGciOi...\x01\x01");
+        assert_eq!(
+            decoded,
+            "user=user@outlook.com\x01auth=Bearer eyJhbGciOi...\x01\x01"
+        );
+    }
+
+    #[test]
+    fn detects_token_expiry_window() {
+        let expired = OAuthTokenSet {
+            access_token: "a".into(),
+            refresh_token: Some("r".into()),
+            token_type: "Bearer".into(),
+            expires_at_unix: Utc::now().timestamp() + 60,
+            scope: None,
+            client_id: "cid".into(),
+        };
+        assert!(is_token_expiring_soon(&expired));
+
+        let fresh = OAuthTokenSet {
+            expires_at_unix: Utc::now().timestamp() + 3600,
+            ..expired
+        };
+        assert!(!is_token_expiring_soon(&fresh));
     }
 }

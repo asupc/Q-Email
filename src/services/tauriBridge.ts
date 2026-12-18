@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_PROVIDERS } from "../data/providers";
 import type {
   Account,
+  AttachmentBlob,
   EmailMessage,
   NewAccountInput,
   ProviderPreset,
@@ -13,7 +15,6 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-// 浏览器预览模式（npm run dev 无 Tauri 壳时）的内存演示存储
 let previewAccounts: Account[] = [
   {
     id: "demo-qq",
@@ -56,26 +57,26 @@ let previewMessages: EmailMessage[] = [
     folderRole: "inbox",
     uid: 1001,
     threadId: "t-1001",
-    subject: "欢迎使用 Q-Email：Windows 多平台邮件客户端已就绪",
+    subject: "欢迎使用 Q-Email：阶段二已支持 OAuth2 静默刷新、IDLE 推送与附件收发",
     fromName: "Q-Email 工程团队",
     fromEmail: "team@q-email.local",
     toRecipients: "demo@qq.com",
     ccRecipients: "",
     snippet:
-      "支持 QQ、微信/腾讯企业邮、网易 163、微软 Outlook/365、Gmail 与阿里企业邮箱统一收发管理。",
+      "支持富文本排版、多附件发送、点击下载本地缓存附件及 IMAP IDLE 实时到达推送。",
     bodyText:
-      "欢迎使用 Q-Email！\n\n当前支持的特性：\n1. 多平台账号聚合收件箱，左侧色标直观区分来源平台；\n2. 自动注入网易 163 强制的 RFC 2971 IMAP ID 命令，避免 Unsafe Login；\n3. 内置 SQLite FTS5 全文检索，按 Ctrl+K 可随时呼出命令面板；\n4. HTML 正文默认经 DOMPurify 清洗并拦截外部追踪图片。",
+      "欢迎使用 Q-Email 阶段二版本！\n\n新增核心能力：\n1. OAuth 2.0 PKCE 浏览器一键授权 + Refresh Token 自动静默刷新；\n2. 后台 IMAP IDLE 实时推送监听，新邮件到达秒级刷新；\n3. 富文本写信编辑器与多附件发送；\n4. 附件二进制缓存与一键下载。",
     bodyHtml:
-      "<p>欢迎使用 <strong>Q-Email</strong>！</p><p>点击左侧 <b>+ 添加邮箱账号</b> 即可接入您的 QQ、163、腾讯企业邮、阿里企业邮、Outlook 或 Gmail 账号。</p><ul><li>本地 SQLite WAL + FTS5 毫秒级中英文检索</li><li>Windows Credential Manager 安全隔离授权码与令牌</li><li>支持 J/K 上下切换邮件、Ctrl+K 全局搜索</li></ul>",
+      "<p>欢迎使用 <strong>Q-Email 阶段二版本</strong>！</p><ul><li>OAuth 2.0 PKCE 浏览器一键授权与自动静默刷新</li><li>后台 <code>IMAP IDLE</code> 实时推送监听</li><li>富文本排版写信与多附件发送/下载</li></ul>",
     dateIso: new Date().toISOString(),
     isRead: false,
     isStarred: true,
     hasAttachments: true,
     attachments: [
       {
-        filename: "Q-Email-Architecture.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 245760,
+        filename: "Q-Email-Release-Notes.txt",
+        contentType: "text/plain",
+        sizeBytes: 128,
       },
     ],
   },
@@ -186,6 +187,23 @@ export const mailApi = {
     );
   },
 
+  async getAttachmentBlob(
+    messageId: string,
+    filename: string
+  ): Promise<AttachmentBlob> {
+    if (isTauriRuntime()) {
+      return invoke<AttachmentBlob>("get_attachment_blob", {
+        messageId,
+        filename,
+      });
+    }
+    return {
+      filename,
+      contentType: "text/plain",
+      dataBase64: btoa("Q-Email preview attachment content."),
+    };
+  },
+
   async syncAccount(accountId: string): Promise<SyncReport> {
     if (isTauriRuntime()) {
       return invoke<SyncReport>("sync_account", { accountId, limit: 30 });
@@ -219,8 +237,12 @@ export const mailApi = {
       dateIso: new Date().toISOString(),
       isRead: true,
       isStarred: false,
-      hasAttachments: false,
-      attachments: [],
+      hasAttachments: req.attachments.length > 0,
+      attachments: req.attachments.map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        sizeBytes: Math.round((a.dataBase64.length * 3) / 4),
+      })),
     };
     previewMessages = [sent, ...previewMessages];
     return sent;
@@ -259,13 +281,43 @@ export const mailApi = {
     );
   },
 
-  async prepareOAuthUrl(
+  async startOAuthLogin(
     providerId: string,
-    clientId: string
+    clientId: string,
+    clientSecret?: string
   ): Promise<string> {
     if (isTauriRuntime()) {
-      return invoke<string>("prepare_oauth_url", { providerId, clientId });
+      return invoke<string>("start_oauth_login", {
+        providerId,
+        clientId,
+        clientSecret: clientSecret || null,
+      });
     }
-    return `https://example.invalid/oauth?provider=${encodeURIComponent(providerId)}&client_id=${encodeURIComponent(clientId)}`;
+    return JSON.stringify({
+      accessToken: "demo-oauth-access-token",
+      refreshToken: "demo-oauth-refresh-token",
+      tokenType: "Bearer",
+      expiresAtUnix: Math.floor(Date.now() / 1000) + 3600,
+      clientId,
+    });
+  },
+
+  async startIdleWatch(accountId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>("start_idle_watch", { accountId });
+    }
+    return true;
+  },
+
+  async onNewMailEvent(
+    handler: (payload: { accountId: string; exists: number }) => void
+  ): Promise<UnlistenFn> {
+    if (isTauriRuntime()) {
+      return listen<{ accountId: string; exists: number }>(
+        "mail:new-message",
+        (e) => handler(e.payload)
+      );
+    }
+    return () => {};
   },
 };

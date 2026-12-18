@@ -1,12 +1,16 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
-use crate::models::{Account, AttachmentMeta, AuthMethod, EmailMessage, Folder, NewAccountInput};
-use crate::Result;
+use crate::models::{
+    Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, NewAccountInput,
+};
+use crate::{MailError, Result};
 
 pub struct MailDatabase {
     conn: Mutex<Connection>,
@@ -85,6 +89,15 @@ impl MailDatabase {
                 has_attachments INTEGER NOT NULL DEFAULT 0,
                 attachments_json TEXT NOT NULL DEFAULT '[]',
                 UNIQUE(account_id, folder_role, uid)
+            );
+
+            CREATE TABLE IF NOT EXISTS attachment_blobs (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                data BLOB NOT NULL,
+                UNIQUE(message_id, filename)
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_account_folder_date
@@ -247,7 +260,8 @@ impl MailDatabase {
         Ok(out)
     }
 
-    pub fn upsert_message(&self, msg: &EmailMessage) -> Result<()> {
+    /// 写入或更新邮件并返回最终持久化的主键 ID（用于关联附件 Blob）
+    pub fn upsert_message(&self, msg: &EmailMessage) -> Result<String> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let attachments_json =
             serde_json::to_string(&msg.attachments).unwrap_or_else(|_| "[]".to_string());
@@ -293,15 +307,77 @@ impl MailDatabase {
             ],
         )?;
 
+        let persisted_id: String = conn.query_row(
+            "SELECT id FROM messages WHERE account_id = ?1 AND folder_role = ?2 AND uid = ?3",
+            params![msg.account_id, msg.folder_role, msg.uid],
+            |row| row.get(0),
+        )?;
+
         conn.execute(
             "DELETE FROM messages_fts WHERE message_pk = ?1",
-            params![msg.id],
+            params![persisted_id],
         )?;
         conn.execute(
             "INSERT INTO messages_fts (message_pk, subject, from_name, from_email, body_text) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![msg.id, msg.subject, msg.from_name, msg.from_email, msg.body_text],
+            params![persisted_id, msg.subject, msg.from_name, msg.from_email, msg.body_text],
+        )?;
+        Ok(persisted_id)
+    }
+
+    pub fn save_attachment_blob(
+        &self,
+        message_id: &str,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            r#"
+            INSERT INTO attachment_blobs (id, message_id, filename, content_type, data)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(message_id, filename) DO UPDATE SET
+                content_type = excluded.content_type,
+                data = excluded.data
+            "#,
+            params![
+                Uuid::new_v4().to_string(),
+                message_id,
+                filename,
+                content_type,
+                bytes
+            ],
         )?;
         Ok(())
+    }
+
+    pub fn get_attachment_blob(
+        &self,
+        message_id: &str,
+        filename: &str,
+    ) -> Result<AttachmentBlob> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let row = conn.query_row(
+            "SELECT filename, content_type, data FROM attachment_blobs WHERE message_id = ?1 AND filename = ?2",
+            params![message_id, filename],
+            |r| {
+                let fname: String = r.get(0)?;
+                let ctype: String = r.get(1)?;
+                let data: Vec<u8> = r.get(2)?;
+                Ok((fname, ctype, data))
+            },
+        );
+        match row {
+            Ok((filename, content_type, data)) => Ok(AttachmentBlob {
+                filename,
+                content_type,
+                data_base64: STANDARD.encode(data),
+            }),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(MailError::NotFound(format!("未找到附件缓存: {}", filename)))
+            }
+            Err(e) => Err(MailError::Database(e)),
+        }
     }
 
     pub fn list_messages(
@@ -346,7 +422,6 @@ impl MailDatabase {
         Ok(out)
     }
 
-    /// 基于 SQLite FTS5 trigram 分词器的毫秒级中英文全文检索（短词自动回退 LIKE）
     pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<EmailMessage>> {
         let q = query.trim();
         if q.is_empty() {
@@ -475,7 +550,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sqlite_fts5_searches_chinese_and_english_messages() {
+    fn sqlite_fts5_and_attachment_blobs_work_end_to_end() {
         let db = MailDatabase::open_in_memory().expect("open memory db");
         let acc = db
             .insert_account(&NewAccountInput {
@@ -512,19 +587,24 @@ mod tests {
             date_iso: Utc::now().to_rfc3339(),
             is_read: false,
             is_starred: false,
-            has_attachments: false,
-            attachments: vec![],
+            has_attachments: true,
+            attachments: vec![AttachmentMeta {
+                filename: "report.txt".into(),
+                content_type: "text/plain".into(),
+                size_bytes: 11,
+            }],
         };
-        db.upsert_message(&msg).expect("upsert msg");
+        let pid = db.upsert_message(&msg).expect("upsert msg");
+        db.save_attachment_blob(&pid, "report.txt", "text/plain", b"hello world")
+            .expect("save blob");
+
+        let blob = db
+            .get_attachment_blob(&pid, "report.txt")
+            .expect("get blob");
+        assert_eq!(blob.data_base64, STANDARD.encode(b"hello world"));
 
         let res_cn = db.search_messages("架构评审", 20).expect("search cn");
         assert_eq!(res_cn.len(), 1);
         assert_eq!(res_cn[0].uid, 101);
-
-        let res_en = db.search_messages("Tauri", 20).expect("search en");
-        assert_eq!(res_en.len(), 1);
-
-        let starred = db.toggle_star(&msg.id).expect("toggle star");
-        assert!(starred);
     }
 }

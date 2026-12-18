@@ -1,22 +1,86 @@
 mod credentials;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
 use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
-use q_email_core::mail_client::{send_smtp_email, sync_inbox, test_imap_connection};
-use q_email_core::models::{
-    Account, EmailMessage, Folder, NewAccountInput, ProviderPreset, SendMailRequest, SyncReport,
+use q_email_core::mail_client::{
+    idle_wait_once, send_smtp_email, sync_inbox_with_attachments, test_imap_connection,
 };
-use q_email_core::oauth::{build_authorize_url, generate_pkce};
+use q_email_core::models::{
+    Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, NewAccountInput,
+    OAuthTokenSet, ProviderPreset, SendMailRequest, SyncReport,
+};
+use q_email_core::oauth::{
+    bind_loopback_listener, build_authorize_url, exchange_code_for_token, generate_pkce,
+    is_token_expiring_soon, refresh_access_token, wait_for_oauth_callback,
+};
 use q_email_core::providers::{builtin_providers, detect_provider_by_email};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 struct AppState {
     db: Arc<MailDatabase>,
     creds: Arc<CredentialStore>,
+    idle_watching: Arc<Mutex<HashSet<String>>>,
+}
+
+fn open_system_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .status();
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(url).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open").arg(url).status();
+
+    status
+        .map_err(|e| format!("无法唤起系统浏览器: {}", e))
+        .and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err("浏览器进程返回非零状态".into())
+            }
+        })
+}
+
+/// 解析账号有效秘钥：若为 OAuth2 JSON 令牌集且即将过期，则自动使用 Refresh Token 静默刷新并回写凭据库
+async fn resolve_valid_secret(
+    creds: &CredentialStore,
+    account: &Account,
+) -> Result<String, String> {
+    let raw = creds.get_secret(&account.id)?;
+    if account.auth_method != AuthMethod::OAuth2 {
+        return Ok(raw);
+    }
+
+    if let Ok(token_set) = serde_json::from_str::<OAuthTokenSet>(&raw) {
+        if !is_token_expiring_soon(&token_set) {
+            return Ok(token_set.access_token);
+        }
+        if let Some(refresh_token) = token_set.refresh_token.as_deref() {
+            let token_url = builtin_providers()
+                .into_iter()
+                .find(|p| p.id == account.provider_id)
+                .and_then(|p| p.oauth_token_url)
+                .ok_or_else(|| "未配置该平台的 OAuth2 Token 刷新端点".to_string())?;
+            let refreshed =
+                refresh_access_token(&token_url, &token_set.client_id, None, refresh_token)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let serialized = serde_json::to_string(&refreshed).map_err(|e| e.to_string())?;
+            creds.save_secret(&account.id, &serialized)?;
+            return Ok(refreshed.access_token);
+        }
+        return Ok(token_set.access_token);
+    }
+
+    Ok(raw)
 }
 
 #[tauri::command]
@@ -57,7 +121,14 @@ async fn add_account(
             last_synced_at: None,
             created_at: Utc::now().to_rfc3339(),
         };
-        test_imap_connection(&probe, &input.secret)
+        let test_secret = if input.auth_method == AuthMethod::OAuth2 {
+            serde_json::from_str::<OAuthTokenSet>(&input.secret)
+                .map(|t| t.access_token)
+                .unwrap_or_else(|_| input.secret.clone())
+        } else {
+            input.secret.clone()
+        };
+        test_imap_connection(&probe, &test_secret)
             .await
             .map_err(|e| format!("IMAP 连接验证失败: {}", e))?;
     }
@@ -73,6 +144,9 @@ async fn add_account(
 #[tauri::command]
 fn delete_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
     state.creds.delete_secret(&account_id);
+    if let Ok(mut set) = state.idle_watching.lock() {
+        set.remove(&account_id);
+    }
     state
         .db
         .delete_account(&account_id)
@@ -113,6 +187,18 @@ fn search_messages(
 }
 
 #[tauri::command]
+fn get_attachment_blob(
+    state: State<'_, AppState>,
+    message_id: String,
+    filename: String,
+) -> Result<AttachmentBlob, String> {
+    state
+        .db
+        .get_attachment_blob(&message_id, &filename)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn sync_account(
     state: State<'_, AppState>,
     account_id: String,
@@ -123,13 +209,22 @@ async fn sync_account(
         .get_account(&account_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "账号不存在".to_string())?;
-    let secret = state.creds.get_secret(&account_id)?;
-    let fetched = sync_inbox(&account, &secret, limit.unwrap_or(30))
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
+    let bundles = sync_inbox_with_attachments(&account, &secret, limit.unwrap_or(30))
         .await
         .map_err(|e| e.to_string())?;
-    let count = fetched.len();
-    for msg in fetched {
-        state.db.upsert_message(&msg).map_err(|e| e.to_string())?;
+    let count = bundles.len();
+    for bundle in bundles {
+        let msg_id = state
+            .db
+            .upsert_message(&bundle.message)
+            .map_err(|e| e.to_string())?;
+        for att in bundle.attachments {
+            state
+                .db
+                .save_attachment_blob(&msg_id, &att.filename, &att.content_type, &att.bytes)
+                .map_err(|e| e.to_string())?;
+        }
     }
     let synced_at = Utc::now().to_rfc3339();
     state
@@ -150,7 +245,7 @@ async fn send_email(state: State<'_, AppState>, req: SendMailRequest) -> Result<
         .get_account(&req.account_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "发件账号不存在".to_string())?;
-    let secret = state.creds.get_secret(&req.account_id)?;
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
     send_smtp_email(&account, &secret, &req)
         .await
         .map_err(|e| e.to_string())?;
@@ -173,7 +268,7 @@ async fn send_email(state: State<'_, AppState>, req: SendMailRequest) -> Result<
         date_iso: Utc::now().to_rfc3339(),
         is_read: true,
         is_starred: false,
-        has_attachments: false,
+        has_attachments: !req.attachments.is_empty(),
         attachments: vec![],
     };
     state
@@ -211,8 +306,13 @@ fn delete_message(state: State<'_, AppState>, message_id: String) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+/// 完整 OAuth 2.0 (PKCE) 浏览器授权流：启动本地 Loopback -> 唤起系统浏览器 -> 等待回调 -> 换取令牌集 JSON
 #[tauri::command]
-fn prepare_oauth_url(provider_id: String, client_id: String) -> Result<String, String> {
+async fn start_oauth_login(
+    provider_id: String,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<String, String> {
     let preset = builtin_providers()
         .into_iter()
         .find(|p| p.id == provider_id)
@@ -220,15 +320,97 @@ fn prepare_oauth_url(provider_id: String, client_id: String) -> Result<String, S
     let auth_url = preset
         .oauth_auth_url
         .ok_or_else(|| "该邮箱平台使用授权码模式，无需 OAuth2 授权".to_string())?;
+    let token_url = preset
+        .oauth_token_url
+        .ok_or_else(|| "未配置该平台的 Token 端点".to_string())?;
+
     let pkce = generate_pkce();
-    build_authorize_url(
+    let (listener, redirect_uri) = bind_loopback_listener().await.map_err(|e| e.to_string())?;
+    let full_url = build_authorize_url(
         &auth_url,
         &client_id,
-        "http://127.0.0.1:43821/oauth/callback",
+        &redirect_uri,
         &preset.oauth_scopes,
         &pkce,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    open_system_browser(&full_url)?;
+    let code = wait_for_oauth_callback(listener, &pkce.state)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let token_set = exchange_code_for_token(
+        &token_url,
+        &client_id,
+        client_secret.as_deref(),
+        &code,
+        &redirect_uri,
+        &pkce.code_verifier,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    serde_json::to_string(&token_set).map_err(|e| e.to_string())
+}
+
+/// 启动后台 IMAP IDLE 实时推送监听任务，收到新邮件时自动触发 `mail:new-message` 前端事件
+#[tauri::command]
+async fn start_idle_watch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<bool, String> {
+    {
+        let mut watching = state.idle_watching.lock().map_err(|e| e.to_string())?;
+        if watching.contains(&account_id) {
+            return Ok(false);
+        }
+        watching.insert(account_id.clone());
+    }
+
+    let db = state.db.clone();
+    let creds = state.creds.clone();
+    let watching_set = state.idle_watching.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let still_active = watching_set
+                .lock()
+                .map(|s| s.contains(&account_id))
+                .unwrap_or(false);
+            if !still_active {
+                break;
+            }
+
+            let account = match db.get_account(&account_id) {
+                Ok(Some(a)) => a,
+                _ => break,
+            };
+
+            if let Ok(secret) = resolve_valid_secret(&creds, &account).await {
+                match idle_wait_once(&account, &secret, 25).await {
+                    Ok(IdleNotification::NewMail { exists }) => {
+                        let _ = app.emit(
+                            "mail:new-message",
+                            serde_json::json!({
+                                "accountId": account_id,
+                                "exists": exists
+                            }),
+                        );
+                    }
+                    Ok(IdleNotification::Timeout) => {}
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                }
+            } else {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
+        }
+    });
+
+    Ok(true)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -245,6 +427,7 @@ pub fn run() {
             app.manage(AppState {
                 db: Arc::new(db),
                 creds: Arc::new(CredentialStore::new()),
+                idle_watching: Arc::new(Mutex::new(HashSet::new())),
             });
             Ok(())
         })
@@ -257,12 +440,14 @@ pub fn run() {
             list_folders,
             list_messages,
             search_messages,
+            get_attachment_blob,
             sync_account,
             send_email,
             set_message_read,
             toggle_message_star,
             delete_message,
-            prepare_oauth_url
+            start_oauth_login,
+            start_idle_watch
         ])
         .run(tauri::generate_context!())
         .expect("error while running Q-Email application");
