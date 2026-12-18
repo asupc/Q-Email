@@ -100,6 +100,15 @@ export interface SendMailRequest {
   attachments: OutgoingAttachment[];
 }
 
+export interface OutboxItem {
+  id: string;
+  accountId: string;
+  request: SendMailRequest;
+  retryCount: number;
+  lastError?: string | null;
+  createdAt: string;
+}
+
 export interface SyncReport {
   accountId: string;
   fetchedCount: number;

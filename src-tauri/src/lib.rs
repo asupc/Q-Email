@@ -12,7 +12,8 @@ use q_email_core::mail_client::{
 };
 use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
-    NewAccountInput, NewRuleInput, OAuthTokenSet, ProviderPreset, SendMailRequest, SyncReport,
+    NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, ProviderPreset, SendMailRequest,
+    SyncReport,
 };
 use q_email_core::oauth::{
     bind_loopback_listener, build_authorize_url, exchange_code_for_token, generate_pkce,
@@ -20,7 +21,9 @@ use q_email_core::oauth::{
 };
 use q_email_core::providers::{builtin_providers, detect_provider_by_email};
 use q_email_core::rules::apply_rules_to_message;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use uuid::Uuid;
 
 struct AppState {
@@ -251,19 +254,8 @@ async fn sync_account(
     })
 }
 
-#[tauri::command]
-async fn send_email(state: State<'_, AppState>, req: SendMailRequest) -> Result<EmailMessage, String> {
-    let account = state
-        .db
-        .get_account(&req.account_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "发件账号不存在".to_string())?;
-    let secret = resolve_valid_secret(&state.creds, &account).await?;
-    send_smtp_email(&account, &secret, &req)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let sent_msg = EmailMessage {
+fn build_sent_record(account: &Account, req: &SendMailRequest) -> EmailMessage {
+    EmailMessage {
         id: Uuid::new_v4().to_string(),
         account_id: account.id.clone(),
         folder_role: "sent".into(),
@@ -283,12 +275,69 @@ async fn send_email(state: State<'_, AppState>, req: SendMailRequest) -> Result<
         is_starred: false,
         has_attachments: !req.attachments.is_empty(),
         attachments: vec![],
-    };
+    }
+}
+
+/// 发送邮件；若网络或 SMTP 临时失败，自动写入离线发件箱队列以便后续重试
+#[tauri::command]
+async fn send_email(state: State<'_, AppState>, req: SendMailRequest) -> Result<EmailMessage, String> {
+    let account = state
+        .db
+        .get_account(&req.account_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "发件账号不存在".to_string())?;
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
+    if let Err(err) = send_smtp_email(&account, &secret, &req).await {
+        let _ = state.db.enqueue_outbox(&req, Some(&err.to_string()));
+        return Err(format!("发送失败，已自动转入离线发件队列等待重试: {}", err));
+    }
+
+    let sent_msg = build_sent_record(&account, &req);
     state
         .db
         .upsert_message(&sent_msg)
         .map_err(|e| e.to_string())?;
     Ok(sent_msg)
+}
+
+#[tauri::command]
+fn list_outbox(state: State<'_, AppState>) -> Result<Vec<OutboxItem>, String> {
+    state.db.list_outbox().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn flush_outbox(state: State<'_, AppState>) -> Result<usize, String> {
+    let items = state.db.list_outbox().map_err(|e| e.to_string())?;
+    let mut sent_count = 0;
+    for item in items {
+        let Some(account) = state
+            .db
+            .get_account(&item.account_id)
+            .map_err(|e| e.to_string())?
+        else {
+            let _ = state.db.delete_outbox_item(&item.id);
+            continue;
+        };
+        let secret = match resolve_valid_secret(&state.creds, &account).await {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = state.db.record_outbox_retry(&item.id, &e);
+                continue;
+            }
+        };
+        match send_smtp_email(&account, &secret, &item.request).await {
+            Ok(()) => {
+                let sent = build_sent_record(&account, &item.request);
+                let _ = state.db.upsert_message(&sent);
+                let _ = state.db.delete_outbox_item(&item.id);
+                sent_count += 1;
+            }
+            Err(e) => {
+                let _ = state.db.record_outbox_retry(&item.id, &e.to_string());
+            }
+        }
+    }
+    Ok(sent_count)
 }
 
 #[tauri::command]
@@ -483,7 +532,39 @@ pub fn run() {
                 creds: Arc::new(CredentialStore::new()),
                 idle_watching: Arc::new(Mutex::new(HashSet::new())),
             });
+
+            // 配置 Windows 系统托盘菜单：打开主窗口 / 退出程序
+            let show_item = MenuItem::with_id(app, "show", "打开 Q-Email", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Q-Email · 后台运行中")
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            let _ = tray.build(app);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 关闭窗口时隐藏到系统托盘，保持后台 IMAP IDLE 推送不断线
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             list_providers,
@@ -498,6 +579,8 @@ pub fn run() {
             get_attachment_blob,
             sync_account,
             send_email,
+            list_outbox,
+            flush_outbox,
             set_message_read,
             batch_set_read,
             toggle_message_star,

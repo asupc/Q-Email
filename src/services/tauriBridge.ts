@@ -8,6 +8,7 @@ import type {
   MailRule,
   NewAccountInput,
   NewRuleInput,
+  OutboxItem,
   ProviderPreset,
   SendMailRequest,
   SyncReport,
@@ -59,14 +60,14 @@ let previewMessages: EmailMessage[] = [
     folderRole: "inbox",
     uid: 1000,
     threadId: "t-1001",
-    subject: "Q-Email 阶段三功能确认",
+    subject: "Q-Email 阶段四功能验收",
     fromName: "技术负责人",
     fromEmail: "lead@q-email.local",
     toRecipients: "demo@qq.com",
     ccRecipients: "",
-    snippet: "请确认会话聚合、本地规则引擎与深色模式体验。",
+    snippet: "请确认离线发件箱重试队列、系统托盘后台驻留与桌面新邮件通知。",
     bodyText:
-      "阶段三需要完成 RFC 5322 会话聚合、本地自动过滤规则、未读/附件筛选与深浅色主题切换。",
+      "阶段四重点完成离线发件箱自动重试队列、Windows 系统托盘最小化驻留、桌面新邮件通知及发布合规清单。",
     bodyHtml: null,
     dateIso: new Date(Date.now() - 3600_000 * 5).toISOString(),
     isRead: true,
@@ -80,17 +81,17 @@ let previewMessages: EmailMessage[] = [
     folderRole: "inbox",
     uid: 1001,
     threadId: "t-1001",
-    subject: "Re: Q-Email 阶段三功能确认",
+    subject: "Re: Q-Email 阶段四功能验收",
     fromName: "Q-Email 工程团队",
     fromEmail: "team@q-email.local",
     toRecipients: "demo@qq.com",
     ccRecipients: "",
     snippet:
-      "已全部落地：支持会话历史展开、批量已读/删除、深浅色主题与本地自动过滤规则。",
+      "全部 4 个阶段均已交付：支持 6 大平台协议适配、IMAP IDLE、会话聚合、本地规则、离线发件重试与系统托盘驻留。",
     bodyText:
-      "阶段三已全部落地！\n\n新增特性：\n1. 自动按 References / In-Reply-To 与归一化主题聚合历史会话；\n2. 未读/含附件一键筛选与多选批量操作；\n3. 本地自动过滤规则引擎（同步时自动标记已读、加星标或移入回收站）；\n4. Windows 11 深色/浅色主题一键切换。",
+      "阶段四已全部落地！\n\n新增特性：\n1. 离线发件队列（SMTP 失败自动入队并支持一键重试）；\n2. Windows 系统托盘图标与关闭按钮最小化至托盘驻留；\n3. IMAP IDLE 新邮件到达触发桌面通知；\n4. 完整的 Windows 发布签名与 OAuth2 / CASA 合规检查清单。",
     bodyHtml:
-      "<p><strong>阶段三已全部落地！</strong></p><ul><li>按 <code>References</code> / <code>In-Reply-To</code> 聚合历史会话</li><li>支持未读/含附件筛选与多选批量操作</li><li>本地自动过滤规则与深浅色主题切换</li></ul>",
+      "<p><strong>Q-Email 四个阶段已全部交付！</strong></p><ul><li>离线发件队列与一键重发</li><li>Windows 系统托盘驻留（关闭窗口不退出后台同步）</li><li>桌面原生新邮件通知</li><li>发布签名、Entra ID 与 Google CASA Tier 2 合规清单</li></ul>",
     dateIso: new Date().toISOString(),
     isRead: false,
     isStarred: true,
@@ -137,6 +138,8 @@ let previewRules: MailRule[] = [
     action: "star",
   },
 ];
+
+let previewOutbox: OutboxItem[] = [];
 
 export const mailApi = {
   async listProviders(): Promise<ProviderPreset[]> {
@@ -289,6 +292,22 @@ export const mailApi = {
     };
     previewMessages = [sent, ...previewMessages];
     return sent;
+  },
+
+  async listOutbox(): Promise<OutboxItem[]> {
+    if (isTauriRuntime()) {
+      return invoke<OutboxItem[]>("list_outbox");
+    }
+    return [...previewOutbox];
+  },
+
+  async flushOutbox(): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>("flush_outbox");
+    }
+    const count = previewOutbox.length;
+    previewOutbox = [];
+    return count;
   },
 
   async setMessageRead(messageId: string, isRead: boolean): Promise<void> {

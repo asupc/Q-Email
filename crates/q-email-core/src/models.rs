@@ -139,6 +139,17 @@ pub struct SendMailRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OutboxItem {
+    pub id: String,
+    pub account_id: String,
+    pub request: SendMailRequest,
+    pub retry_count: i64,
+    pub last_error: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncReport {
     pub account_id: String,
     pub fetched_count: usize,

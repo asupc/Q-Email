@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCheck,
+  Clock,
   FileText,
   Filter,
   Inbox,
@@ -40,6 +41,15 @@ const FOLDERS = [
 
 type FilterMode = "all" | "unread" | "attachments";
 
+function notifyNewMail(accountLabel: string, count: number) {
+  if (typeof window === "undefined" || !("Notification" in window)) return;
+  if (Notification.permission === "granted") {
+    new Notification("Q-Email 收到新邮件", {
+      body: `${accountLabel} 同步到 ${count} 封新邮件`,
+    });
+  }
+}
+
 export default function App() {
   const [providers, setProviders] = useState<ProviderPreset[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -55,6 +65,8 @@ export default function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [flushingOutbox, setFlushingOutbox] = useState(false);
+  const [outboxCount, setOutboxCount] = useState(0);
   const [idleActive, setIdleActive] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(
     () => localStorage.getItem("q-email-theme") === "dark"
@@ -83,6 +95,15 @@ export default function App() {
     return messages;
   }, [messages, filterMode]);
 
+  const refreshOutbox = useCallback(async () => {
+    try {
+      const list = await mailApi.listOutbox();
+      setOutboxCount(list.length);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadMessages = useCallback(
     async (accId: string | null, role: string, query: string) => {
       const list = query.trim()
@@ -100,6 +121,13 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      Notification.permission === "default"
+    ) {
+      void Notification.requestPermission();
+    }
     (async () => {
       const [pList, aList] = await Promise.all([
         mailApi.listProviders(),
@@ -108,6 +136,7 @@ export default function App() {
       setProviders(pList);
       setAccounts(aList);
       await loadMessages(null, "inbox", "");
+      await refreshOutbox();
       for (const acc of aList) {
         await mailApi.startIdleWatch(acc.id);
       }
@@ -121,9 +150,14 @@ export default function App() {
       .onNewMailEvent(async ({ accountId }) => {
         setStatusBanner("检测到新邮件到达，正在自动同步...");
         try {
-          await mailApi.syncAccount(accountId);
+          const rep = await mailApi.syncAccount(accountId);
           await loadMessages(selectedAccountId, folderRole, searchQuery);
           setStatusBanner("新邮件已实时同步");
+          const label =
+            accountMap.get(accountId)?.displayName ?? "您的邮箱";
+          if (rep.fetchedCount > 0) {
+            notifyNewMail(label, rep.fetchedCount);
+          }
         } catch {
           setStatusBanner("实时推送同步失败，请稍后手动重试");
         }
@@ -134,7 +168,7 @@ export default function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
+  }, [selectedAccountId, folderRole, searchQuery, loadMessages, accountMap]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -197,6 +231,29 @@ export default function App() {
     }
   };
 
+  const handleFlushOutbox = async () => {
+    setFlushingOutbox(true);
+    setStatusBanner("正在重试离线发件队列...");
+    try {
+      const sent = await mailApi.flushOutbox();
+      await refreshOutbox();
+      if (folderRole === "sent") {
+        await loadMessages(selectedAccountId, folderRole, searchQuery);
+      }
+      setStatusBanner(
+        sent > 0
+          ? `离线队列重发成功：已发出 ${sent} 封邮件`
+          : "离线队列暂无可重发邮件或网络仍未恢复"
+      );
+    } catch (err) {
+      setStatusBanner(
+        `重发失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setFlushingOutbox(false);
+    }
+  };
+
   const handleAddAccount = async (
     input: NewAccountInput,
     verifyConnection: boolean
@@ -210,10 +267,18 @@ export default function App() {
   };
 
   const handleSend = async (req: SendMailRequest) => {
-    await mailApi.sendEmail(req);
-    setStatusBanner("邮件已发送并归档至已发送");
-    if (folderRole === "sent") {
-      await loadMessages(selectedAccountId, folderRole, searchQuery);
+    try {
+      await mailApi.sendEmail(req);
+      setStatusBanner("邮件已发送并归档至已发送");
+      if (folderRole === "sent") {
+        await loadMessages(selectedAccountId, folderRole, searchQuery);
+      }
+    } catch (err) {
+      await refreshOutbox();
+      setStatusBanner(
+        err instanceof Error ? err.message : "发送失败，已转入离线待发队列"
+      );
+      throw err;
     }
   };
 
@@ -310,6 +375,18 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {outboxCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleFlushOutbox()}
+              disabled={flushingOutbox}
+              title="点击重试发送离线队列中的邮件"
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              待发 ({outboxCount}) · 重试
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowRules(true)}

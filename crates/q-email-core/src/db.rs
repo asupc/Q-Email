@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::models::{
     Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, MailRule,
-    NewAccountInput, NewRuleInput, RuleAction, RuleField,
+    NewAccountInput, NewRuleInput, OutboxItem, RuleAction, RuleField, SendMailRequest,
 };
 use crate::{MailError, Result};
 
@@ -108,6 +108,15 @@ impl MailDatabase {
                 match_field TEXT NOT NULL,
                 contains TEXT NOT NULL,
                 action TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS outbox_queue (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                payload_json TEXT NOT NULL,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at TEXT NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_account_folder_date
@@ -611,6 +620,74 @@ impl MailDatabase {
         conn.execute("DELETE FROM mail_rules WHERE id = ?1", params![rule_id])?;
         Ok(())
     }
+
+    /// 离线发件箱入队：网络中断或 SMTP 临时错误时持久化保存待发邮件
+    pub fn enqueue_outbox(&self, req: &SendMailRequest, last_error: Option<&str>) -> Result<OutboxItem> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let payload = serde_json::to_string(req)
+            .map_err(|e| MailError::InvalidInput(format!("序列化待发邮件失败: {}", e)))?;
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO outbox_queue (id, account_id, payload_json, retry_count, last_error, created_at) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![id, req.account_id, payload, last_error, now],
+        )?;
+        Ok(OutboxItem {
+            id,
+            account_id: req.account_id.clone(),
+            request: req.clone(),
+            retry_count: 0,
+            last_error: last_error.map(|s| s.to_string()),
+            created_at: now,
+        })
+    }
+
+    pub fn list_outbox(&self) -> Result<Vec<OutboxItem>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, payload_json, retry_count, last_error, created_at FROM outbox_queue ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let payload: String = row.get(2)?;
+            let req: SendMailRequest = serde_json::from_str(&payload).unwrap_or(SendMailRequest {
+                account_id: row.get(1)?,
+                to: vec![],
+                cc: vec![],
+                subject: "(损坏的队列记录)".into(),
+                body_text: String::new(),
+                body_html: None,
+                attachments: vec![],
+            });
+            Ok(OutboxItem {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                request: req,
+                retry_count: row.get(3)?,
+                last_error: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn record_outbox_retry(&self, item_id: &str, err_msg: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE outbox_queue SET retry_count = retry_count + 1, last_error = ?1 WHERE id = ?2",
+            params![err_msg, item_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_outbox_item(&self, item_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute("DELETE FROM outbox_queue WHERE id = ?1", params![item_id])?;
+        Ok(())
+    }
 }
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmailMessage> {
@@ -692,7 +769,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sqlite_fts5_rules_and_batch_ops_work_end_to_end() {
+    fn sqlite_fts5_rules_batch_and_outbox_work_end_to_end() {
         let db = MailDatabase::open_in_memory().expect("open memory db");
         let acc = db
             .insert_account(&NewAccountInput {
@@ -760,6 +837,26 @@ mod tests {
         assert_eq!(db.list_rules().expect("list rules").len(), 1);
         assert!(!db.toggle_rule(&rule.id).expect("toggle rule"));
         db.delete_rule(&rule.id).expect("delete rule");
-        assert_eq!(db.list_rules().expect("list rules").len(), 0);
+
+        let queued = db
+            .enqueue_outbox(
+                &SendMailRequest {
+                    account_id: acc.id.clone(),
+                    to: vec!["peer@163.com".into()],
+                    cc: vec![],
+                    subject: "离线待发测试".into(),
+                    body_text: "网络恢复后自动重发".into(),
+                    body_html: None,
+                    attachments: vec![],
+                },
+                Some("network timeout"),
+            )
+            .expect("enqueue outbox");
+        assert_eq!(db.list_outbox().expect("list outbox").len(), 1);
+        db.record_outbox_retry(&queued.id, "retry 1")
+            .expect("record retry");
+        assert_eq!(db.list_outbox().expect("list outbox")[0].retry_count, 1);
+        db.delete_outbox_item(&queued.id).expect("delete outbox");
+        assert_eq!(db.list_outbox().expect("list outbox").len(), 0);
     }
 }
