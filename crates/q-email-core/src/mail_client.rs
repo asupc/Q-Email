@@ -188,6 +188,18 @@ impl ImapSession {
         Ok(parse_exists_count(&select_lines).unwrap_or(0))
     }
 
+    async fn select_folder_exists(&mut self, remote_name: &str) -> Result<usize> {
+        let select_lines = self
+            .command(&format!("SELECT {}", quote_imap(remote_name)))
+            .await?;
+        Ok(parse_exists_count(&select_lines).unwrap_or(0))
+    }
+
+    async fn discover_sent_folder(&mut self) -> Result<Option<String>> {
+        let lines = self.command(r#"LIST "" "*""#).await?;
+        Ok(find_sent_mailbox_in_list(&lines))
+    }
+
     async fn fetch_recent_inbox(
         &mut self,
         account: &Account,
@@ -346,6 +358,48 @@ impl ImapSession {
     async fn logout(&mut self) {
         let _ = self.command("LOGOUT").await;
     }
+}
+
+/// 从 `LIST "" "*"` 返回行中提取末尾的邮箱文件夹名称（支持带引号与不带引号）
+fn extract_list_mailbox_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("* LIST ") {
+        return None;
+    }
+    if let Some(without_end_quote) = trimmed.strip_suffix('"') {
+        let start = without_end_quote.rfind('"')?;
+        return Some(without_end_quote[start + 1..].to_string());
+    }
+    trimmed.split_whitespace().last().map(|s| s.to_string())
+}
+
+/// 优先按 RFC 6154 `\Sent` 属性识别“已发送”文件夹，其次匹配国内外常见名称
+fn find_sent_mailbox_in_list(lines: &[String]) -> Option<String> {
+    for line in lines {
+        if line.contains("\\Sent") || line.to_ascii_lowercase().contains("\\sent") {
+            if let Some(name) = extract_list_mailbox_name(line) {
+                return Some(name);
+            }
+        }
+    }
+    let candidates = [
+        "Sent Messages",
+        "Sent Items",
+        "Sent",
+        "[Gmail]/Sent Mail",
+        "&XfJT0ZAB-",
+        "已发送",
+    ];
+    let names: Vec<String> = lines
+        .iter()
+        .filter_map(|l| extract_list_mailbox_name(l))
+        .collect();
+    for cand in candidates {
+        if let Some(found) = names.iter().find(|n| n.eq_ignore_ascii_case(cand)) {
+            return Some(found.clone());
+        }
+    }
+    None
 }
 
 fn parse_exists_count(lines: &[String]) -> Option<usize> {
@@ -574,6 +628,39 @@ pub async fn sync_inbox_range(
     bundles
 }
 
+/// 自动识别远端“已发送”文件夹（RFC 6154 `\Sent` 或常见中英文名称）并拉取最近邮件
+pub async fn sync_sent_with_attachments(
+    account: &Account,
+    secret: &str,
+    limit: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let Some(sent_name) = session.discover_sent_folder().await? else {
+        session.logout().await;
+        return Ok(vec![]);
+    };
+    let exists = match session.select_folder_exists(&sent_name).await {
+        Ok(cnt) => cnt,
+        Err(_) => {
+            session.logout().await;
+            return Ok(vec![]);
+        }
+    };
+    if exists == 0 {
+        session.logout().await;
+        return Ok(vec![]);
+    }
+    let start = exists.saturating_sub(limit).saturating_add(1).max(1);
+    let mut bundles = session.fetch_inbox_range(account, start, exists).await?;
+    for bundle in &mut bundles {
+        bundle.message.folder_role = "sent".into();
+        bundle.message.is_read = true;
+    }
+    session.logout().await;
+    Ok(bundles)
+}
+
 pub async fn idle_wait_once(
     account: &Account,
     secret: &str,
@@ -762,6 +849,27 @@ mod tests {
             "Re: Anything",
         );
         assert_eq!(t, "ref:root-123@company.com");
+    }
+
+    #[test]
+    fn detects_sent_folder_by_rfc6154_or_common_name() {
+        let gmail = vec![
+            r#"* LIST (\HasNoChildren) "/" "INBOX""#.to_string(),
+            r#"* LIST (\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail""#.to_string(),
+        ];
+        assert_eq!(
+            find_sent_mailbox_in_list(&gmail),
+            Some("[Gmail]/Sent Mail".to_string())
+        );
+
+        let alimail = vec![
+            r#"* LIST (\HasNoChildren) "/" "INBOX""#.to_string(),
+            r#"* LIST (\HasNoChildren) "/" "Sent Messages""#.to_string(),
+        ];
+        assert_eq!(
+            find_sent_mailbox_in_list(&alimail),
+            Some("Sent Messages".to_string())
+        );
     }
 
     #[test]

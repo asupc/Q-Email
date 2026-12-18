@@ -9,7 +9,7 @@ use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
     get_inbox_total_count, idle_wait_once, send_smtp_email, set_imap_flags, sync_inbox_range,
-    sync_inbox_with_attachments, test_imap_connection,
+    sync_inbox_with_attachments, sync_sent_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
@@ -283,6 +283,26 @@ async fn sync_account(
                 .map_err(|e| e.to_string())?;
         }
     }
+    // 同步远端“已发送”文件夹（不阻断收件箱主同步）
+    let mut total_count = count;
+    if let Ok(sent_bundles) =
+        sync_sent_with_attachments(&account, &secret, limit.unwrap_or(50)).await
+    {
+        for bundle in sent_bundles {
+            if let Ok(msg_id) = state.db.upsert_message(&bundle.message) {
+                total_count += 1;
+                for att in bundle.attachments {
+                    let _ = state.db.save_attachment_blob(
+                        &msg_id,
+                        &att.filename,
+                        &att.content_type,
+                        &att.bytes,
+                    );
+                }
+            }
+        }
+    }
+
     let synced_at = Utc::now().to_rfc3339();
     state
         .db
@@ -290,7 +310,7 @@ async fn sync_account(
         .map_err(|e| e.to_string())?;
     Ok(SyncReport {
         account_id,
-        fetched_count: count,
+        fetched_count: total_count,
         synced_at,
     })
 }
@@ -316,7 +336,7 @@ async fn sync_all_history(
 
     if total == 0 {
         let synced_at = Utc::now().to_rfc3339();
-        let _ = state.db.update_account_synced(&account_id, &synced_at);
+        let _ = state.db.update_last_synced(&account_id, &synced_at);
         return Ok(SyncReport {
             account_id,
             fetched_count: 0,
@@ -365,10 +385,27 @@ async fn sync_all_history(
         end = start - 1;
     }
 
+    // 同步远端“已发送”文件夹（最多拉取最新 200 封）
+    if let Ok(sent_bundles) = sync_sent_with_attachments(&account, &secret, 200).await {
+        for bundle in sent_bundles {
+            if let Ok(msg_id) = state.db.upsert_message(&bundle.message) {
+                fetched_total += 1;
+                for att in bundle.attachments {
+                    let _ = state.db.save_attachment_blob(
+                        &msg_id,
+                        &att.filename,
+                        &att.content_type,
+                        &att.bytes,
+                    );
+                }
+            }
+        }
+    }
+
     let synced_at = Utc::now().to_rfc3339();
     state
         .db
-        .update_account_synced(&account_id, &synced_at)
+        .update_last_synced(&account_id, &synced_at)
         .map_err(|e| e.to_string())?;
 
     Ok(SyncReport {
