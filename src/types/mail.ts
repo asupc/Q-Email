@@ -157,3 +157,16 @@ export interface SaveDraftInput {
 }
 
 export type ComposeMode = "new" | "reply" | "reply_all" | "forward" | "draft";
+
+export interface SavedAttachmentItem {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  sourceMessageId?: string | null;
+  sourceSubject?: string | null;
+  sourceFrom?: string | null;
+  note: string;
+  savedAt: string;
+}

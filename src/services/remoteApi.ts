@@ -8,6 +8,7 @@ import type {
   NewRuleInput,
   OutboxItem,
   ProviderPreset,
+  SavedAttachmentItem,
   SaveDraftInput,
   SendMailRequest,
   SyncReport,
@@ -373,4 +374,65 @@ export const remoteMailApi = {
         )
       )
     ),
+};
+
+export function triggerBase64Download(
+  filename: string,
+  contentType: string,
+  dataBase64: string
+) {
+  const bin = atob(dataBase64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: contentType || "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export interface SaveToServerAttachmentInput {
+  filename: string;
+  contentType?: string;
+  dataBase64?: string;
+  sourceMessageId?: string;
+  sourceSubject?: string;
+  sourceFrom?: string;
+  note?: string;
+}
+
+export const serverVaultApi = {
+  async listSavedAttachments(query?: string, limit = 200): Promise<SavedAttachmentItem[]> {
+    const params = new URLSearchParams();
+    if (query?.trim()) params.set("q", query.trim());
+    params.set("limit", String(limit));
+    return apiFetch<SavedAttachmentItem[]>(`/attachments/saved?${params.toString()}`);
+  },
+
+  async saveAttachmentToServer(
+    input: SaveToServerAttachmentInput
+  ): Promise<SavedAttachmentItem> {
+    return apiFetch<SavedAttachmentItem>("/attachments/saved", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async downloadSavedAttachment(id: string): Promise<AttachmentBlob> {
+    return apiFetch<AttachmentBlob>(
+      `/attachments/saved/${encodeURIComponent(id)}/download`
+    );
+  },
+
+  async deleteSavedAttachment(id: string): Promise<void> {
+    await apiFetch(`/attachments/saved/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
 };

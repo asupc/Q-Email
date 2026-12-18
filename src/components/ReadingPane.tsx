@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ArrowLeft,
   Clock,
+  CloudUpload,
   Download,
   Eye,
   FolderOpen,
@@ -23,6 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { getRemoteSession, isRemoteModeActive, serverVaultApi } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
 import type { Account, EmailMessage } from "../types/mail";
 
@@ -40,6 +42,8 @@ interface ReadingPaneProps {
   onSnooze?: (msg: EmailMessage, hours: number) => void;
   onDelete: (msg: EmailMessage) => void;
   onBack?: () => void;
+  onOpenVault?: () => void;
+  onOpenServerLogin?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -89,10 +93,14 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onSnooze,
   onDelete,
   onBack,
+  onOpenVault,
+  onOpenServerLogin,
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [vaultSavingName, setVaultSavingName] = useState<string | null>(null);
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{
     filename: string;
@@ -107,6 +115,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setExpandedHistory({});
     setPreviewFile(null);
     setSavedNotice(null);
+    setVaultNotice(null);
     setDownloadError(null);
     if (!message) {
       setThreadMessages([]);
@@ -159,6 +168,47 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setDownloadError(err instanceof Error ? err.message : String(err));
     } finally {
       setDownloadingName(null);
+    }
+  };
+
+  const handleSaveToServer = async (filename: string, contentType: string) => {
+    if (!message) return;
+    if (!getRemoteSession()) {
+      setDownloadError("请先点击顶部「服务器」登录私有服务器后再保存附件到云端");
+      onOpenServerLogin?.();
+      return;
+    }
+    setVaultSavingName(filename);
+    setDownloadError(null);
+    setVaultNotice(null);
+    try {
+      const sourceFrom = message.fromName
+        ? `${message.fromName} <${message.fromEmail}>`
+        : message.fromEmail;
+      if (isRemoteModeActive()) {
+        await serverVaultApi.saveAttachmentToServer({
+          filename,
+          contentType,
+          sourceMessageId: message.id,
+          sourceSubject: message.subject,
+          sourceFrom,
+        });
+      } else {
+        const blob = await mailApi.getAttachmentBlob(message.id, filename);
+        await serverVaultApi.saveAttachmentToServer({
+          filename: blob.filename,
+          contentType: blob.contentType,
+          dataBase64: blob.dataBase64,
+          sourceMessageId: message.id,
+          sourceSubject: message.subject,
+          sourceFrom,
+        });
+      }
+      setVaultNotice(filename);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVaultSavingName(null);
     }
   };
 
@@ -444,7 +494,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
         {message.attachments.length > 0 && (
           <div className="mt-4 space-y-2">
-            {(savedNotice || downloadError) && (
+            {(savedNotice || vaultNotice || downloadError) && (
               <div
                 className={`flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs ${
                   downloadError
@@ -453,9 +503,22 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 }`}
               >
                 <span className="truncate">
-                  {downloadError ? `附件下载失败：${downloadError}` : `已保存到本地：${savedNotice}`}
+                  {downloadError
+                    ? `操作失败：${downloadError}`
+                    : vaultNotice
+                      ? `已保存到服务器附件库：${vaultNotice}`
+                      : `已保存到本地：${savedNotice}`}
                 </span>
-                {savedNotice && !downloadError && (
+                {vaultNotice && !downloadError && onOpenVault && (
+                  <button
+                    type="button"
+                    onClick={onOpenVault}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-white dark:border-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                  >
+                    查看附件库
+                  </button>
+                )}
+                {!vaultNotice && savedNotice && !downloadError && (
                   <button
                     type="button"
                     onClick={() => void mailApi.revealInFolder(savedNotice)}
@@ -497,10 +560,19 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                     type="button"
                     disabled={downloadingName === att.filename}
                     onClick={() => void handleDownloadAttachment(att.filename, false)}
-                    title="下载附件"
+                    title="下载到本地"
                     className="text-slate-600 hover:text-blue-600 dark:text-slate-300"
                   >
                     <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vaultSavingName === att.filename}
+                    onClick={() => void handleSaveToServer(att.filename, att.contentType)}
+                    title="保存到服务器附件库"
+                    className="text-emerald-600 hover:text-emerald-700 disabled:opacity-50 dark:text-emerald-400"
+                  >
+                    <CloudUpload className="h-3.5 w-3.5" />
                   </button>
                 </div>
               );

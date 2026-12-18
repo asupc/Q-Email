@@ -238,3 +238,18 @@ pub struct NewRuleInput {
     pub contains: String,
     pub action: RuleAction,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAttachmentItem {
+    pub id: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: usize,
+    pub sha256: String,
+    pub source_message_id: Option<String>,
+    pub source_subject: Option<String>,
+    pub source_from: Option<String>,
+    pub note: String,
+    pub saved_at: String,
+}

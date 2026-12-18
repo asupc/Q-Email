@@ -14,7 +14,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+use base64::Engine;
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 use futures_util::{SinkExt, StreamExt};
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
@@ -27,7 +30,7 @@ use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, ContactItem, EmailMessage, Folder, IdleNotification,
     MailRule,
     NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, ProviderPreset, SaveDraftInput,
-    SendMailRequest, SyncReport, UnreadCounts,
+    SavedAttachmentItem, SendMailRequest, SyncReport, UnreadCounts,
 };
 use q_email_core::oauth::{is_token_expiring_soon, refresh_access_token};
 use q_email_core::providers::{builtin_providers, detect_provider_by_email};
@@ -1181,6 +1184,138 @@ async fn api_set_pref(
     Ok(Json(true))
 }
 
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedAttachmentQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveVaultAttachmentBody {
+    filename: String,
+    content_type: Option<String>,
+    data_base64: Option<String>,
+    source_message_id: Option<String>,
+    source_subject: Option<String>,
+    source_from: Option<String>,
+    note: Option<String>,
+}
+
+fn sanitize_vault_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+async fn api_list_saved_attachments(
+    State(state): State<Arc<ServerState>>,
+    Query(q): Query<SavedAttachmentQuery>,
+) -> ApiResult<Vec<SavedAttachmentItem>> {
+    let items = state
+        .db
+        .list_vault_attachments(q.q.as_deref(), q.limit.unwrap_or(200))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(items))
+}
+
+async fn api_save_vault_attachment(
+    State(state): State<Arc<ServerState>>,
+    Json(body): Json<SaveVaultAttachmentBody>,
+) -> ApiResult<SavedAttachmentItem> {
+    let safe_name = sanitize_vault_filename(&body.filename);
+    let (bytes, content_type) = if let Some(b64) = body.data_base64.as_deref().filter(|s| !s.trim().is_empty()) {
+        let decoded = B64_STANDARD
+            .decode(b64.trim())
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("附件 Base64 解码失败: {}", e)))?;
+        let ct = body
+            .content_type
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        (decoded, ct)
+    } else if let Some(msg_id) = body.source_message_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let blob = state
+            .db
+            .get_attachment_blob(msg_id, &body.filename)
+            .map_err(|e| err_resp(StatusCode::NOT_FOUND, format!("未找到源邮件附件: {}", e)))?;
+        let decoded = B64_STANDARD
+            .decode(blob.data_base64.trim())
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("源附件解码失败: {}", e)))?;
+        (decoded, blob.content_type)
+    } else {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "请提供附件内容 (dataBase64) 或源邮件 ID (sourceMessageId)",
+        ));
+    };
+
+    if bytes.len() > 30 * 1024 * 1024 {
+        return Err(err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "单个归档附件大小不能超过 30MB",
+        ));
+    }
+
+    let digest = Sha256::digest(&bytes);
+    let sha256_hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+
+    let saved = state
+        .db
+        .save_vault_attachment(
+            &safe_name,
+            &content_type,
+            &bytes,
+            &sha256_hex,
+            body.source_message_id.as_deref(),
+            body.source_subject.as_deref(),
+            body.source_from.as_deref(),
+            body.note.as_deref().unwrap_or(""),
+        )
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(saved))
+}
+
+async fn api_download_saved_attachment(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+) -> ApiResult<AttachmentBlob> {
+    let blob = state
+        .db
+        .get_vault_attachment_blob(&id)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "已保存的附件不存在"))?;
+    Ok(Json(blob))
+}
+
+async fn api_delete_saved_attachment(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    let deleted = state
+        .db
+        .delete_vault_attachment(&id)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !deleted {
+        return Err(err_resp(StatusCode::NOT_FOUND, "附件不存在或已被删除"));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn api_ws(
     State(state): State<Arc<ServerState>>,
     ws: WebSocketUpgrade,
@@ -1377,6 +1512,18 @@ async fn main() {
         .route(
             "/messages/:id/attachments/:filename",
             get(api_get_attachment),
+        )
+        .route(
+            "/attachments/saved",
+            get(api_list_saved_attachments).post(api_save_vault_attachment),
+        )
+        .route(
+            "/attachments/saved/:id/download",
+            get(api_download_saved_attachment),
+        )
+        .route(
+            "/attachments/saved/:id",
+            delete(api_delete_saved_attachment),
         )
         .route("/threads/:thread_id", get(api_list_thread_messages))
         .route("/send", post(api_send_email))

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::models::{
     Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, MailRule,
     ContactItem, NewAccountInput, NewRuleInput, OutboxItem, RuleAction, RuleField,
-    SaveDraftInput, SendMailRequest, UnreadCounts,
+    SaveDraftInput, SavedAttachmentItem, SendMailRequest, UnreadCounts,
 };
 use crate::{MailError, Result};
 
@@ -131,6 +131,25 @@ impl MailDatabase {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS saved_attachments (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                source_message_id TEXT,
+                source_subject TEXT,
+                source_from TEXT,
+                note TEXT NOT NULL DEFAULT '',
+                saved_at TEXT NOT NULL,
+                data BLOB NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_saved_attachments_saved_at
+                ON saved_attachments(saved_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_saved_attachments_sha256
+                ON saved_attachments(sha256);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 message_pk UNINDEXED,
@@ -1145,6 +1164,191 @@ impl MailDatabase {
         Ok(rows)
     }
 
+
+    pub fn save_vault_attachment(
+        &self,
+        filename: &str,
+        content_type: &str,
+        data: &[u8],
+        sha256: &str,
+        source_message_id: Option<&str>,
+        source_subject: Option<&str>,
+        source_from: Option<&str>,
+        note: &str,
+    ) -> Result<SavedAttachmentItem> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let existing_id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM saved_attachments WHERE sha256 = ?1 AND filename = ?2 LIMIT 1",
+                params![sha256, filename],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(id) = existing_id {
+            conn.execute(
+                "UPDATE saved_attachments SET saved_at = ?1, note = CASE WHEN ?2 <> '' THEN ?2 ELSE note END WHERE id = ?3",
+                params![now, note, id],
+            )?;
+            let item = conn.query_row(
+                "SELECT id, filename, content_type, size_bytes, sha256, source_message_id, source_subject, source_from, note, saved_at FROM saved_attachments WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(SavedAttachmentItem {
+                        id: row.get(0)?,
+                        filename: row.get(1)?,
+                        content_type: row.get(2)?,
+                        size_bytes: row.get::<_, i64>(3)? as usize,
+                        sha256: row.get(4)?,
+                        source_message_id: row.get(5)?,
+                        source_subject: row.get(6)?,
+                        source_from: row.get(7)?,
+                        note: row.get(8)?,
+                        saved_at: row.get(9)?,
+                    })
+                },
+            )?;
+            return Ok(item);
+        }
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            r#"
+            INSERT INTO saved_attachments (
+                id, filename, content_type, size_bytes, sha256,
+                source_message_id, source_subject, source_from, note, saved_at, data
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "#,
+            params![
+                id,
+                filename,
+                content_type,
+                data.len() as i64,
+                sha256,
+                source_message_id,
+                source_subject,
+                source_from,
+                note,
+                now,
+                data
+            ],
+        )?;
+
+        Ok(SavedAttachmentItem {
+            id,
+            filename: filename.to_string(),
+            content_type: content_type.to_string(),
+            size_bytes: data.len(),
+            sha256: sha256.to_string(),
+            source_message_id: source_message_id.map(|s| s.to_string()),
+            source_subject: source_subject.map(|s| s.to_string()),
+            source_from: source_from.map(|s| s.to_string()),
+            note: note.to_string(),
+            saved_at: now,
+        })
+    }
+
+    pub fn list_vault_attachments(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SavedAttachmentItem>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let capped = limit.clamp(1, 500) as i64;
+        let q = query.map(str::trim).filter(|s| !s.is_empty());
+        let mut out = Vec::new();
+        if let Some(kw) = q {
+            let pattern = format!("%{}%", kw.to_lowercase());
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, filename, content_type, size_bytes, sha256,
+                       source_message_id, source_subject, source_from, note, saved_at
+                FROM saved_attachments
+                WHERE lower(filename) LIKE ?1
+                   OR lower(COALESCE(source_subject, '')) LIKE ?1
+                   OR lower(COALESCE(source_from, '')) LIKE ?1
+                   OR lower(note) LIKE ?1
+                   OR lower(content_type) LIKE ?1
+                ORDER BY saved_at DESC
+                LIMIT ?2
+                "#,
+            )?;
+            let rows = stmt.query_map(params![pattern, capped], |row| {
+                Ok(SavedAttachmentItem {
+                    id: row.get(0)?,
+                    filename: row.get(1)?,
+                    content_type: row.get(2)?,
+                    size_bytes: row.get::<_, i64>(3)? as usize,
+                    sha256: row.get(4)?,
+                    source_message_id: row.get(5)?,
+                    source_subject: row.get(6)?,
+                    source_from: row.get(7)?,
+                    note: row.get(8)?,
+                    saved_at: row.get(9)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, filename, content_type, size_bytes, sha256,
+                       source_message_id, source_subject, source_from, note, saved_at
+                FROM saved_attachments
+                ORDER BY saved_at DESC
+                LIMIT ?1
+                "#,
+            )?;
+            let rows = stmt.query_map(params![capped], |row| {
+                Ok(SavedAttachmentItem {
+                    id: row.get(0)?,
+                    filename: row.get(1)?,
+                    content_type: row.get(2)?,
+                    size_bytes: row.get::<_, i64>(3)? as usize,
+                    sha256: row.get(4)?,
+                    source_message_id: row.get(5)?,
+                    source_subject: row.get(6)?,
+                    source_from: row.get(7)?,
+                    note: row.get(8)?,
+                    saved_at: row.get(9)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_vault_attachment_blob(&self, id: &str) -> Result<Option<AttachmentBlob>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let row = conn
+            .query_row(
+                "SELECT filename, content_type, data FROM saved_attachments WHERE id = ?1",
+                params![id],
+                |r| {
+                    let filename: String = r.get(0)?;
+                    let content_type: String = r.get(1)?;
+                    let bytes: Vec<u8> = r.get(2)?;
+                    Ok(AttachmentBlob {
+                        filename,
+                        content_type,
+                        data_base64: STANDARD.encode(bytes),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn delete_vault_attachment(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let affected = conn.execute("DELETE FROM saved_attachments WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
     pub fn export_folder_mbox(&self, account_id: Option<&str>, folder_role: &str) -> Result<String> {
         let msgs = self.list_messages(account_id, folder_role, 5000)?;
         let mut out = String::new();
@@ -1270,5 +1474,56 @@ mod tests {
         assert_eq!(db.list_outbox().expect("list outbox")[0].retry_count, 1);
         db.delete_outbox_item(&queued.id).expect("delete outbox");
         assert_eq!(db.list_outbox().expect("list outbox").len(), 0);
+    }
+
+    #[test]
+    fn saved_attachment_vault_roundtrip_search_and_delete() {
+        let db = MailDatabase::open_in_memory().expect("open memory db");
+        let saved = db
+            .save_vault_attachment(
+                "contract-2026.pdf",
+                "application/pdf",
+                b"%PDF-1.7-demo",
+                "deadbeef1234",
+                Some("msg-1"),
+                Some("年度合同归档"),
+                Some("boss@company.com"),
+                "重要合同",
+            )
+            .expect("save vault attachment");
+        assert_eq!(saved.filename, "contract-2026.pdf");
+        assert_eq!(saved.size_bytes, 13);
+
+        // 幂等去重：同 sha256 + filename 复用原记录
+        let saved_again = db
+            .save_vault_attachment(
+                "contract-2026.pdf",
+                "application/pdf",
+                b"%PDF-1.7-demo",
+                "deadbeef1234",
+                Some("msg-1"),
+                Some("年度合同归档"),
+                Some("boss@company.com"),
+                "更新备注",
+            )
+            .expect("dedup save");
+        assert_eq!(saved_again.id, saved.id);
+        assert_eq!(saved_again.note, "更新备注");
+
+        let by_name = db.list_vault_attachments(Some("contract"), 50).expect("search name");
+        assert_eq!(by_name.len(), 1);
+        let by_note = db.list_vault_attachments(Some("更新备注"), 50).expect("search note");
+        assert_eq!(by_note.len(), 1);
+        let miss = db.list_vault_attachments(Some("不存在"), 50).expect("search miss");
+        assert_eq!(miss.len(), 0);
+
+        let blob = db
+            .get_vault_attachment_blob(&saved.id)
+            .expect("get blob")
+            .expect("blob exists");
+        assert_eq!(blob.data_base64, STANDARD.encode(b"%PDF-1.7-demo"));
+
+        assert!(db.delete_vault_attachment(&saved.id).expect("delete"));
+        assert!(db.list_vault_attachments(None, 50).expect("list empty").is_empty());
     }
 }

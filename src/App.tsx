@@ -6,6 +6,7 @@ import {
   Cloud,
   FileText,
   Filter,
+  HardDrive,
   History,
   Inbox,
   Layers,
@@ -42,6 +43,7 @@ import {
 import { ComposeModal } from "./components/ComposeModal";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
+import { ServerAttachmentsModal } from "./components/ServerAttachmentsModal";
 import { ServerLoginModal } from "./components/ServerLoginModal";
 import { getRemoteSession, isTauriDesktop, probeServerHealth } from "./services/remoteApi";
 import { mailApi } from "./services/tauriBridge";
@@ -122,6 +124,7 @@ export default function App() {
   const [showRules, setShowRules] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [showServerLogin, setShowServerLogin] = useState(false);
+  const [showServerAttachments, setShowServerAttachments] = useState(false);
   const [mandatoryServerLogin, setMandatoryServerLogin] = useState(false);
   const [remoteSession, setRemoteSession] = useState(() => getRemoteSession());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -778,6 +781,15 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setShowServerAttachments(true)}
+            title="服务器附件库（查询、上传与下载已保存附件）"
+            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            附件库
+          </button>
+          <button
+            type="button"
             onClick={() => setShowRules(true)}
             title="本地自动过滤规则"
             className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
@@ -962,6 +974,18 @@ export default function App() {
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setShowServerAttachments(true);
+            }}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 py-1.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100/70 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            服务器附件库
+          </button>
 
           <button
             type="button"
@@ -1289,6 +1313,8 @@ export default function App() {
                 onMarkConversationRead={handleMarkConversationRead}
                 onToggleStar={(msg) => void handleToggleStar(msg)}
                 onBack={() => setMobilePane("list")}
+                onOpenVault={() => setShowServerAttachments(true)}
+                onOpenServerLogin={() => setShowServerLogin(true)}
               />
             ) : (
               <ReadingPane
@@ -1305,6 +1331,8 @@ export default function App() {
                 onSnooze={(msg, h) => void handleSnooze(msg, h)}
                 onDelete={(msg) => void handleDelete(msg)}
                 onBack={() => setMobilePane("list")}
+                onOpenVault={() => setShowServerAttachments(true)}
+                onOpenServerLogin={() => setShowServerLogin(true)}
               />
             )}
           </div>
@@ -1390,6 +1418,13 @@ export default function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {showServerAttachments && (
+        <ServerAttachmentsModal
+          onClose={() => setShowServerAttachments(false)}
+          onOpenServerLogin={() => setShowServerLogin(true)}
+        />
+      )}
 
       {showServerLogin && (
         <ServerLoginModal

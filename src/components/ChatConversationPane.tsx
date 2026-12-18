@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCheck,
   Code2,
+  CloudUpload,
   Download,
   ExternalLink,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   Send,
   Star,
 } from "lucide-react";
+import { getRemoteSession, isRemoteModeActive, serverVaultApi } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
 import type { Account, EmailMessage, SendMailRequest } from "../types/mail";
 
@@ -173,6 +175,8 @@ interface ChatConversationPaneProps {
   onMarkConversationRead: (conv: ContactConversation) => Promise<void>;
   onToggleStar: (msg: EmailMessage) => void;
   onBack?: () => void;
+  onOpenVault?: () => void;
+  onOpenServerLogin?: () => void;
 }
 
 export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
@@ -183,11 +187,14 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onMarkConversationRead,
   onToggleStar,
   onBack,
+  onOpenVault,
+  onOpenServerLogin,
 }) => {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [plainTextIds, setPlainTextIds] = useState<Set<string>>(new Set());
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [vaultSavingKey, setVaultSavingKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -234,6 +241,53 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
       setDownloadError(err instanceof Error ? err.message : String(err));
     } finally {
       setDownloadingKey(null);
+    }
+  };
+
+  const handleSaveAttachmentToServer = async (
+    msg: EmailMessage,
+    filename: string,
+    contentType: string
+  ) => {
+    if (!getRemoteSession()) {
+      setDownloadError("请先连接个人私有服务器后再保存附件到云端");
+      onOpenServerLogin?.();
+      return;
+    }
+    const key = `${msg.id}:${filename}`;
+    setVaultSavingKey(key);
+    setDownloadError(null);
+    try {
+      const sourceFrom = msg.fromName
+        ? `${msg.fromName} <${msg.fromEmail}>`
+        : msg.fromEmail;
+      if (isRemoteModeActive()) {
+        await serverVaultApi.saveAttachmentToServer({
+          filename,
+          contentType,
+          sourceMessageId: msg.id,
+          sourceSubject: msg.subject,
+          sourceFrom,
+        });
+      } else {
+        const blob = await mailApi.getAttachmentBlob(msg.id, filename);
+        await serverVaultApi.saveAttachmentToServer({
+          filename: blob.filename,
+          contentType: blob.contentType,
+          dataBase64: blob.dataBase64,
+          sourceMessageId: msg.id,
+          sourceSubject: msg.subject,
+          sourceFrom,
+        });
+      }
+      setSavedNotice(`服务器附件库：${filename}`);
+      if (onOpenVault) {
+        // 保持静默提示，用户可在顶部打开附件库查看
+      }
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVaultSavingKey(null);
     }
   };
 
@@ -428,26 +482,43 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                     {msg.attachments.map((att) => {
                       const dlKey = `${msg.id}:${att.filename}`;
                       const isDl = downloadingKey === dlKey;
+                      const isVault = vaultSavingKey === dlKey;
                       return (
-                        <button
+                        <div
                           key={att.filename}
-                          type="button"
-                          disabled={isDl}
-                          onClick={() => void handleDownloadAttachment(msg.id, att.filename)}
-                          title="点击下载并保存到本地下载文件夹"
-                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium ${
                             mine
-                              ? "bg-blue-700/90 text-blue-50 hover:bg-blue-800"
-                              : "border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-500"
+                              ? "bg-blue-700/90 text-blue-50"
+                              : "border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                           }`}
                         >
                           <Paperclip className="h-3 w-3 shrink-0" />
-                          <span className="max-w-[180px] truncate">
+                          <span className="max-w-[160px] truncate">
                             {att.filename}
                           </span>
-                          <Download className="h-3 w-3 shrink-0 opacity-80" />
-                          <span>{isDl ? "保存中..." : "下载"}</span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={isDl}
+                            onClick={() => void handleDownloadAttachment(msg.id, att.filename)}
+                            title="下载到本地"
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 hover:bg-black/10 disabled:opacity-60"
+                          >
+                            <Download className="h-3 w-3 shrink-0" />
+                            <span>{isDl ? "保存中" : "下载"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isVault}
+                            onClick={() =>
+                              void handleSaveAttachmentToServer(msg, att.filename, att.contentType)
+                            }
+                            title="保存到服务器附件库"
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 hover:bg-black/10 disabled:opacity-60"
+                          >
+                            <CloudUpload className="h-3 w-3 shrink-0" />
+                            <span>{isVault ? "上传中" : "存云端"}</span>
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
