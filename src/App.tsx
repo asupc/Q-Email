@@ -14,10 +14,12 @@ import {
   RefreshCw,
   Search,
   Send,
+  Settings,
   Star,
   Sun,
   Trash2,
 } from "lucide-react";
+import { AccountSettingsModal } from "./components/AccountSettingsModal";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { ComposeModal } from "./components/ComposeModal";
 import { ReadingPane } from "./components/ReadingPane";
@@ -75,6 +77,7 @@ export default function App() {
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [replyTarget, setReplyTarget] = useState<EmailMessage | null>(null);
 
   useEffect(() => {
@@ -264,6 +267,30 @@ export default function App() {
     await mailApi.startIdleWatch(created.id);
     setIdleActive(true);
     setStatusBanner(`已接入账号并开启 IDLE 推送：${created.email}`);
+  };
+
+  const handleDeleteAccount = async (accountId: string) => {
+    await mailApi.deleteAccount(accountId);
+    setAccounts((prev) => prev.filter((a) => a.id !== accountId));
+    setMessages((prev) => prev.filter((m) => m.accountId !== accountId));
+    if (selectedAccountId === accountId) {
+      setSelectedAccountId(null);
+    }
+    setSelectedMessageId(null);
+    setStatusBanner("已移除账号及本地缓存");
+  };
+
+  const handleSecretUpdated = async (acc: Account) => {
+    setStatusBanner(`凭据已更新，正在重新同步 ${acc.email}...`);
+    try {
+      const rep = await mailApi.syncAccount(acc.id);
+      await loadMessages(selectedAccountId, folderRole, searchQuery);
+      setStatusBanner(`凭据更新并同步成功，拉取 ${rep.fetchedCount} 封邮件`);
+    } catch (err) {
+      setStatusBanner(
+        `凭据已保存，但同步异常：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   };
 
   const handleSend = async (req: SendMailRequest) => {
@@ -470,21 +497,40 @@ export default function App() {
             );
           })}
 
-          <button
-            type="button"
-            onClick={() => setShowAddAccount(true)}
-            title="添加邮箱账号"
-            className="mt-auto flex h-9 w-9 items-center justify-center rounded-lg border border-dashed border-slate-400 text-slate-600 transition hover:border-blue-600 hover:bg-white hover:text-blue-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-900"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+          <div className="mt-auto flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAccountSettings(true)}
+              title="账号管理（更新凭据 / 移除账号）"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-blue-400"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddAccount(true)}
+              title="添加邮箱账号"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-dashed border-slate-400 text-slate-600 transition hover:border-blue-600 hover:bg-white hover:text-blue-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-900"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
         </aside>
 
         <nav className="flex w-48 shrink-0 flex-col border-r border-slate-200 bg-[#F7F9FC] px-2.5 py-3 dark:border-slate-800 dark:bg-slate-900/70">
-          <div className="mb-2 px-2 text-xs font-semibold text-slate-500">
-            {selectedAccountId
-              ? accountMap.get(selectedAccountId)?.displayName
-              : "全部账号视图"}
+          <div className="mb-2 flex items-center justify-between px-2">
+            <span className="truncate text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {selectedAccountId
+                ? accountMap.get(selectedAccountId)?.displayName
+                : "全部账号视图"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAccountSettings(true)}
+              className="shrink-0 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+            >
+              管理
+            </button>
           </div>
           <div className="space-y-0.5">
             {FOLDERS.map(({ role, label, icon: Icon }) => {
@@ -686,6 +732,16 @@ export default function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {showAccountSettings && (
+        <AccountSettingsModal
+          accounts={accounts}
+          onClose={() => setShowAccountSettings(false)}
+          onAddAccount={() => setShowAddAccount(true)}
+          onDeleteAccount={handleDeleteAccount}
+          onSecretUpdated={handleSecretUpdated}
+        />
+      )}
     </div>
   );
 }

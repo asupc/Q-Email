@@ -191,6 +191,20 @@ export const mailApi = {
     previewMessages = previewMessages.filter((m) => m.accountId !== accountId);
   },
 
+  async updateAccountSecret(
+    accountId: string,
+    secret: string,
+    verifyConnection: boolean
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("update_account_secret", {
+        accountId,
+        secret,
+        verifyConnection,
+      });
+    }
+  },
+
   async listMessages(
     accountId: string | null,
     folderRole: string

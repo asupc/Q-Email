@@ -140,7 +140,14 @@ async fn add_account(
         .db
         .insert_account(&input)
         .map_err(|e| e.to_string())?;
-    state.creds.save_secret(&account.id, &input.secret)?;
+    if let Err(err) = state.creds.save_secret(&account.id, &input.secret) {
+        let _ = state.db.delete_account(&account.id);
+        return Err(format!("保存账号凭据失败，已回滚添加: {}", err));
+    }
+    if let Err(err) = state.creds.get_secret(&account.id) {
+        let _ = state.db.delete_account(&account.id);
+        return Err(format!("凭据持久化校验失败，已回滚添加: {}", err));
+    }
     Ok(account)
 }
 
@@ -154,6 +161,39 @@ fn delete_account(state: State<'_, AppState>, account_id: String) -> Result<(), 
         .db
         .delete_account(&account_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_account_secret(
+    state: State<'_, AppState>,
+    account_id: String,
+    secret: String,
+    verify_connection: bool,
+) -> Result<(), String> {
+    let account = state
+        .db
+        .get_account(&account_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return Err("密码、授权码或令牌不能为空".into());
+    }
+    if verify_connection {
+        let test_secret = if account.auth_method == AuthMethod::OAuth2 {
+            serde_json::from_str::<OAuthTokenSet>(trimmed)
+                .map(|t| t.access_token)
+                .unwrap_or_else(|_| trimmed.to_string())
+        } else {
+            trimmed.to_string()
+        };
+        test_imap_connection(&account, &test_secret)
+            .await
+            .map_err(|e| format!("IMAP 连接验证失败: {}", e))?;
+    }
+    state.creds.save_secret(&account_id, trimmed)?;
+    state.creds.get_secret(&account_id)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -540,7 +580,7 @@ pub fn run() {
             let db = MailDatabase::open(db_path).expect("failed to open sqlite db");
             app.manage(AppState {
                 db: Arc::new(db),
-                creds: Arc::new(CredentialStore::new()),
+                creds: Arc::new(CredentialStore::new(Some(data_dir.join("credentials.json")))),
                 idle_watching: Arc::new(Mutex::new(HashSet::new())),
             });
 
@@ -583,6 +623,7 @@ pub fn run() {
             list_accounts,
             add_account,
             delete_account,
+            update_account_secret,
             list_folders,
             list_messages,
             list_thread_messages,
