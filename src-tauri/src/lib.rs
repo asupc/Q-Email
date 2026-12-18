@@ -8,7 +8,8 @@ use chrono::Utc;
 use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
-    idle_wait_once, send_smtp_email, set_imap_flags, sync_inbox_with_attachments, test_imap_connection,
+    get_inbox_total_count, idle_wait_once, send_smtp_email, set_imap_flags, sync_inbox_range,
+    sync_inbox_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
     Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
@@ -213,7 +214,7 @@ fn list_messages(
 ) -> Result<Vec<EmailMessage>, String> {
     state
         .db
-        .list_messages(account_id.as_deref(), &folder_role, limit.unwrap_or(100))
+        .list_messages(account_id.as_deref(), &folder_role, limit.unwrap_or(500))
         .map_err(|e| e.to_string())
 }
 
@@ -290,6 +291,89 @@ async fn sync_account(
     Ok(SyncReport {
         account_id,
         fetched_count: count,
+        synced_at,
+    })
+}
+
+/// 从最新到最旧分批回溯同步收件箱全部历史邮件（每批 50 封），并通过事件实时推送进度
+#[tauri::command]
+async fn sync_all_history(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    batch_size: Option<usize>,
+) -> Result<SyncReport, String> {
+    let account = state
+        .db
+        .get_account(&account_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
+    let rules = state.db.list_rules().unwrap_or_default();
+    let total = get_inbox_total_count(&account, &secret)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if total == 0 {
+        let synced_at = Utc::now().to_rfc3339();
+        let _ = state.db.update_account_synced(&account_id, &synced_at);
+        return Ok(SyncReport {
+            account_id,
+            fetched_count: 0,
+            synced_at,
+        });
+    }
+
+    let step = batch_size.unwrap_or(50).clamp(10, 200);
+    let mut end = total;
+    let mut fetched_total = 0usize;
+
+    while end >= 1 {
+        let start = end.saturating_sub(step).saturating_add(1).max(1);
+        let bundles = sync_inbox_range(&account, &secret, start, end)
+            .await
+            .map_err(|e| format!("同步历史批次 [{}:{}] 失败: {}", start, end, e))?;
+        for mut bundle in bundles {
+            let _ = apply_rules_to_message(&mut bundle.message, &rules);
+            let msg_id = state
+                .db
+                .upsert_message(&bundle.message)
+                .map_err(|e| e.to_string())?;
+            for att in bundle.attachments {
+                let _ = state.db.save_attachment_blob(
+                    &msg_id,
+                    &att.filename,
+                    &att.content_type,
+                    &att.bytes,
+                );
+            }
+            fetched_total += 1;
+        }
+        let done = start == 1;
+        let _ = app.emit(
+            "mail:sync-progress",
+            serde_json::json!({
+                "accountId": account_id,
+                "fetched": fetched_total,
+                "total": total,
+                "done": done
+            }),
+        );
+        if start == 1 {
+            break;
+        }
+        end = start - 1;
+    }
+
+    let synced_at = Utc::now().to_rfc3339();
+    state
+        .db
+        .update_account_synced(&account_id, &synced_at)
+        .map_err(|e| e.to_string())?;
+
+    Ok(SyncReport {
+        account_id,
+        fetched_count: fetched_total,
         synced_at,
     })
 }
@@ -698,6 +782,7 @@ pub fn run() {
             search_messages,
             get_attachment_blob,
             sync_account,
+            sync_all_history,
             send_email,
             list_outbox,
             flush_outbox,

@@ -213,7 +213,7 @@ export const mailApi = {
       return invoke<EmailMessage[]>("list_messages", {
         accountId,
         folderRole,
-        limit: 100,
+        limit: 500,
       });
     }
     return previewMessages.filter((m) => {
@@ -271,6 +271,20 @@ export const mailApi = {
     return {
       accountId,
       fetchedCount: 0,
+      syncedAt: new Date().toISOString(),
+    };
+  },
+
+  async syncAllHistory(
+    accountId: string,
+    batchSize = 50
+  ): Promise<SyncReport> {
+    if (isTauriRuntime()) {
+      return invoke<SyncReport>("sync_all_history", { accountId, batchSize });
+    }
+    return {
+      accountId,
+      fetchedCount: previewMessages.length,
       syncedAt: new Date().toISOString(),
     };
   },
@@ -457,6 +471,25 @@ export const mailApi = {
         "mail:new-message",
         (e) => handler(e.payload)
       );
+    }
+    return () => {};
+  },
+
+  async onSyncProgress(
+    handler: (payload: {
+      accountId: string;
+      fetched: number;
+      total: number;
+      done: boolean;
+    }) => void
+  ): Promise<UnlistenFn> {
+    if (isTauriRuntime()) {
+      return listen<{
+        accountId: string;
+        fetched: number;
+        total: number;
+        done: boolean;
+      }>("mail:sync-progress", (e) => handler(e.payload));
     }
     return () => {};
   },

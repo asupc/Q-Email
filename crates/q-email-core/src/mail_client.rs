@@ -183,19 +183,35 @@ impl ImapSession {
         Ok(())
     }
 
+    async fn select_inbox_exists(&mut self) -> Result<usize> {
+        let select_lines = self.command("SELECT INBOX").await?;
+        Ok(parse_exists_count(&select_lines).unwrap_or(0))
+    }
+
     async fn fetch_recent_inbox(
         &mut self,
         account: &Account,
         limit: usize,
     ) -> Result<Vec<ParsedEmailBundle>> {
-        let select_lines = self.command("SELECT INBOX").await?;
-        let exists = parse_exists_count(&select_lines).unwrap_or(0);
+        let exists = self.select_inbox_exists().await?;
         if exists == 0 {
             return Ok(vec![]);
         }
 
         let start = exists.saturating_sub(limit).saturating_add(1).max(1);
-        let range = format!("{}:{}", start, exists);
+        self.fetch_inbox_range(account, start, exists).await
+    }
+
+    async fn fetch_inbox_range(
+        &mut self,
+        account: &Account,
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<ParsedEmailBundle>> {
+        if start == 0 || end < start {
+            return Ok(vec![]);
+        }
+        let range = format!("{}:{}", start, end);
 
         self.tag_seq += 1;
         let tag = format!("A{:04}", self.tag_seq);
@@ -532,6 +548,30 @@ pub async fn sync_inbox_with_attachments(
     let bundles = session.fetch_recent_inbox(account, limit).await?;
     session.logout().await;
     Ok(bundles)
+}
+
+/// 获取收件箱总邮件数（用于全量历史分批同步）
+pub async fn get_inbox_total_count(account: &Account, secret: &str) -> Result<usize> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let total = session.select_inbox_exists().await;
+    session.logout().await;
+    total
+}
+
+/// 按序号区间分批拉取收件箱邮件 [start, end]（1-indexed，含端点）
+pub async fn sync_inbox_range(
+    account: &Account,
+    secret: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let _ = session.select_inbox_exists().await?;
+    let bundles = session.fetch_inbox_range(account, start, end).await;
+    session.logout().await;
+    bundles
 }
 
 pub async fn idle_wait_once(

@@ -4,6 +4,7 @@ import {
   Clock,
   FileText,
   Filter,
+  History,
   Inbox,
   Layers,
   Moon,
@@ -174,6 +175,26 @@ export default function App() {
   }, [selectedAccountId, folderRole, searchQuery, loadMessages, accountMap]);
 
   useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void mailApi
+      .onSyncProgress(async ({ fetched, total, done }) => {
+        const pct = total > 0 ? Math.min(100, Math.round((fetched / total) * 100)) : 100;
+        setStatusBanner(
+          done
+            ? `全部历史邮件同步完成（共 ${fetched} / ${total} 封）`
+            : `正在分批同步历史邮件：${fetched} / ${total} (${pct}%)`
+        );
+        await loadMessages(selectedAccountId, folderRole, searchQuery);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       void loadMessages(selectedAccountId, folderRole, searchQuery);
     }, 150);
@@ -228,6 +249,30 @@ export default function App() {
     } catch (err) {
       setStatusBanner(
         `同步异常：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSyncAllHistory = async () => {
+    const targets = selectedAccountId
+      ? accounts.filter((a) => a.id === selectedAccountId)
+      : accounts;
+    if (targets.length === 0) return;
+    setSyncing(true);
+    setStatusBanner("正在连接服务器准备同步全部历史邮件...");
+    try {
+      let total = 0;
+      for (const acc of targets) {
+        const rep = await mailApi.syncAllHistory(acc.id, 50);
+        total += rep.fetchedCount;
+      }
+      await loadMessages(selectedAccountId, folderRole, searchQuery);
+      setStatusBanner(`全部历史邮件同步完成，共处理 ${total} 封邮件`);
+    } catch (err) {
+      setStatusBanner(
+        `历史同步异常：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
       setSyncing(false);
@@ -434,6 +479,16 @@ export default function App() {
             ) : (
               <Moon className="h-3.5 w-3.5" />
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSyncAllHistory()}
+            disabled={syncing}
+            title="从最新到最旧分批回溯同步收件箱全部历史邮件"
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <History className="h-3.5 w-3.5" />
+            全部历史
           </button>
           <button
             type="button"
