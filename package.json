@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "check:env": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1 -CheckOnly",
-    "build:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1"
+    "build:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
+    "android:init": "tauri android init",
+    "android:dev": "tauri android dev",
+    "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

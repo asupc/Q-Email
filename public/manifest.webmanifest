@@ -1,0 +1,18 @@
+{
+  "name": "Q-Email 私有邮件客户端",
+  "short_name": "Q-Email",
+  "description": "多平台安全邮箱客户端（支持会话聊天模式与私有服务端同步）",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0F172A",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import {
   ChevronDown,
   ChevronRight,
+  ArrowLeft,
   Clock,
   Download,
   Eye,
@@ -38,6 +39,7 @@ interface ReadingPaneProps {
   onTogglePin?: (msg: EmailMessage) => void;
   onSnooze?: (msg: EmailMessage, hours: number) => void;
   onDelete: (msg: EmailMessage) => void;
+  onBack?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -86,6 +88,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onTogglePin,
   onSnooze,
   onDelete,
+  onBack,
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
@@ -199,8 +202,18 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   return (
     <section className="flex flex-1 flex-col overflow-hidden bg-white dark:bg-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 md:px-5 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-1.5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 md:hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回
+            </button>
+          )}
           {message.folderRole === "drafts" && onEditDraft ? (
             <button
               type="button"

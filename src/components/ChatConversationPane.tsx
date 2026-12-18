@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import {
+  ArrowLeft,
   CheckCheck,
   Code2,
   Download,
@@ -171,6 +172,7 @@ interface ChatConversationPaneProps {
   onOpenFullCompose: (lastMsg: EmailMessage) => void;
   onMarkConversationRead: (conv: ContactConversation) => Promise<void>;
   onToggleStar: (msg: EmailMessage) => void;
+  onBack?: () => void;
 }
 
 export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
@@ -180,6 +182,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onOpenFullCompose,
   onMarkConversationRead,
   onToggleStar,
+  onBack,
 }) => {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
@@ -262,8 +265,18 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[#F4F6F9] dark:bg-slate-950">
       {/* 会话顶部栏 */}
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-5 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 py-3 md:px-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 md:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+              title="返回联系人列表"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
           <div
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow-sm"
             style={{ backgroundColor: conversation.avatarColor }}

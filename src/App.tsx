@@ -11,6 +11,7 @@ import {
   Layers,
   List,
   Lock,
+  Menu,
   MessageSquare,
   Moon,
   Paperclip,
@@ -28,6 +29,7 @@ import {
   Star,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
 import { AccountSettingsModal } from "./components/AccountSettingsModal";
 import { AddAccountModal } from "./components/AddAccountModal";
@@ -122,6 +124,17 @@ export default function App() {
   const [showServerLogin, setShowServerLogin] = useState(false);
   const [mandatoryServerLogin, setMandatoryServerLogin] = useState(false);
   const [remoteSession, setRemoteSession] = useState(() => getRemoteSession());
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
+    () => (typeof window !== "undefined" ? window.innerWidth < 768 : false)
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
@@ -415,6 +428,7 @@ export default function App() {
 
   const handleSelectConversation = async (conv: ContactConversation) => {
     setSelectedPeerEmail(conv.peerEmail);
+    setMobilePane("detail");
     if (conv.unreadCount > 0) {
       await handleMarkConversationRead(conv);
     }
@@ -555,6 +569,7 @@ export default function App() {
 
   const handleSelectMessage = async (msg: EmailMessage) => {
     setSelectedMessageId(msg.id);
+    setMobilePane("detail");
     if (!msg.isRead) {
       await mailApi.setMessageRead(msg.id, true);
       setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: true } : m)));
@@ -682,16 +697,24 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-[#F3F5F8] px-4 dark:border-slate-800 dark:bg-slate-950">
-        <div className="flex items-center gap-2">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-[#F3F5F8] px-2.5 sm:px-4 dark:border-slate-800 dark:bg-slate-950">
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            title="展开账号与文件夹"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 md:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-xs font-bold text-white">
             Q
           </div>
-          <span className="text-sm font-bold tracking-tight">Q-Email</span>
+          <span className="hidden text-sm font-bold tracking-tight sm:inline">Q-Email</span>
           {idleActive && (
             <span
               title="IMAP IDLE 后台实时推送已启用"
-              className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300"
+              className="hidden items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 sm:inline-flex dark:bg-emerald-900/50 dark:text-emerald-300"
             >
               <Radio className="h-3 w-3" />
               IDLE
@@ -699,19 +722,19 @@ export default function App() {
           )}
         </div>
 
-        <div className="relative mx-4 w-full max-w-md">
+        <div className="relative mx-2 min-w-0 flex-1 sm:mx-4 sm:max-w-md">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             id="q-email-search"
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索或使用 from:/subject:/has:attachment (Ctrl+K)"
+            placeholder="搜索邮件 (Ctrl+K)"
             className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {outboxCount > 0 && (
             <button
               type="button"
@@ -720,14 +743,14 @@ export default function App() {
               className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
             >
               <Clock className="h-3.5 w-3.5" />
-              待发 ({outboxCount})
+              <span className="hidden sm:inline">待发</span> ({outboxCount})
             </button>
           )}
           <button
             type="button"
             onClick={() => setSplitLayout((l) => (l === "right" ? "bottom" : "right"))}
             title="切换右侧 / 底部阅读布局"
-            className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+            className="hidden rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 md:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
           >
             {splitLayout === "right" ? (
               <PanelBottom className="h-3.5 w-3.5" />
@@ -743,7 +766,7 @@ export default function App() {
                 ? `已连接私有服务器：${remoteSession.serverUrl}`
                 : "连接个人自托管服务器（多端同步）"
             }
-            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`hidden items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition md:inline-flex ${
               remoteSession
                 ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                 : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -757,7 +780,7 @@ export default function App() {
             type="button"
             onClick={() => setShowRules(true)}
             title="本地自动过滤规则"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
             <Filter className="h-3.5 w-3.5" />
             规则
@@ -775,7 +798,7 @@ export default function App() {
             onClick={() => void handleSyncAllHistory()}
             disabled={syncing}
             title="分批全量回溯收件箱与已发送历史邮件"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 lg:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
             <History className="h-3.5 w-3.5" />
             全量
@@ -784,15 +807,16 @@ export default function App() {
             type="button"
             onClick={handleSync}
             disabled={syncing}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            title="同步最新邮件"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:px-2.5 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-            同步
+            <span className="hidden sm:inline">同步</span>
           </button>
           <button
             type="button"
             onClick={() => openCompose("new")}
-            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            className="hidden items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 md:inline-flex"
           >
             <PenSquare className="h-3.5 w-3.5" />
             写邮件
@@ -800,12 +824,23 @@ export default function App() {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-900/50 md:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        )}
+        <div
+          className={`${
+            mobileMenuOpen ? "fixed inset-y-0 left-0 z-50 flex shadow-2xl" : "hidden"
+          } md:static md:z-auto md:flex md:shadow-none`}
+        >
         {/* 左侧账号栏（含未读角标） */}
         <aside className="flex w-14 shrink-0 flex-col items-center gap-2.5 border-r border-slate-200 bg-[#EAEFF5] py-3 dark:border-slate-800 dark:bg-slate-950">
           <button
             type="button"
-            onClick={() => setSelectedAccountId(null)}
+            onClick={() => { setSelectedAccountId(null); setMobilePane("list"); setMobileMenuOpen(false); }}
             title="全部账号（统一收件箱）"
             className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
               selectedAccountId === null
@@ -830,7 +865,7 @@ export default function App() {
               <button
                 key={acc.id}
                 type="button"
-                onClick={() => setSelectedAccountId(acc.id)}
+                onClick={() => { setSelectedAccountId(acc.id); setMobilePane("list"); setMobileMenuOpen(false); }}
                 title={`${acc.displayName} (${acc.email})`}
                 className={`relative flex h-9 w-9 items-center justify-center rounded-lg text-xs font-bold text-white transition ${
                   active
@@ -877,13 +912,26 @@ export default function App() {
                 ? accountMap.get(selectedAccountId)?.displayName
                 : "全部账号视图"}
             </span>
-            <button
-              type="button"
-              onClick={() => setShowAccountSettings(true)}
-              className="shrink-0 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
-            >
-              管理
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowAccountSettings(true);
+                }}
+                className="shrink-0 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+              >
+                管理
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                title="关闭侧边栏"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 md:hidden dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           <div className="space-y-0.5">
@@ -894,7 +942,7 @@ export default function App() {
                 <button
                   key={role}
                   type="button"
-                  onClick={() => setFolderRole(role)}
+                  onClick={() => { setFolderRole(role); setMobilePane("list"); setMobileMenuOpen(false); }}
                   className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-xs font-medium transition ${
                     active
                       ? "bg-blue-50 font-semibold text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
@@ -930,17 +978,20 @@ export default function App() {
             </div>
           )}
         </nav>
+        </div>
 
-        {/* 主内容区：支持右侧 / 底部布局与拖拽调宽 */}
+        {/* 主内容区：支持右侧 / 底部布局与拖拽调宽（移动端单栏切换） */}
         <div
           className={`flex min-w-0 flex-1 overflow-hidden ${
             splitLayout === "bottom" ? "flex-col" : "flex-row"
           }`}
         >
           <section
-            style={splitLayout === "right" ? { width: `${listWidth}px` } : undefined}
-            className={`flex shrink-0 flex-col border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 ${
-              splitLayout === "right" ? "border-r" : "h-64 border-b"
+            style={!isMobileViewport && splitLayout === "right" ? { width: `${listWidth}px` } : undefined}
+            className={`${
+              mobilePane === "detail" ? "hidden md:flex" : "flex"
+            } w-full shrink-0 flex-col border-slate-200 bg-white md:w-auto dark:border-slate-800 dark:bg-slate-900 ${
+              splitLayout === "right" ? "md:border-r" : "md:h-64 md:border-b"
             }`}
           >
             <div className="flex flex-col gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
@@ -1220,37 +1271,99 @@ export default function App() {
                 draggingRef.current = true;
               }}
               title="拖拽调整列表宽度"
-              className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-blue-500/40"
+              className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-blue-500/40 md:block"
             />
           )}
 
-          {viewMode === "chat" ? (
-            <ChatConversationPane
-              conversation={activeConversation}
-              accountMap={accountMap}
-              onSendQuickReply={handleSend}
-              onOpenFullCompose={(msg) => openCompose("reply", msg)}
-              onMarkConversationRead={handleMarkConversationRead}
-              onToggleStar={(msg) => void handleToggleStar(msg)}
-            />
-          ) : (
-            <ReadingPane
-              message={activeMessage}
-              account={activeMessage ? accountMap.get(activeMessage.accountId) : undefined}
-              isPinned={activeMessage ? pinnedIds.has(activeMessage.id) : false}
-              onReply={(msg) => openCompose("reply", msg)}
-              onReplyAll={(msg) => openCompose("reply_all", msg)}
-              onForward={(msg) => openCompose("forward", msg)}
-              onEditDraft={(msg) => openCompose("draft", msg)}
-              onToggleStar={(msg) => void handleToggleStar(msg)}
-              onToggleRead={(msg) => void handleToggleRead(msg)}
-              onTogglePin={(msg) => void handleTogglePin(msg)}
-              onSnooze={(msg, h) => void handleSnooze(msg, h)}
-              onDelete={(msg) => void handleDelete(msg)}
-            />
-          )}
+          <div
+            className={`${
+              mobilePane === "detail" ? "flex" : "hidden md:flex"
+            } min-w-0 flex-1 overflow-hidden`}
+          >
+            {viewMode === "chat" ? (
+              <ChatConversationPane
+                conversation={activeConversation}
+                accountMap={accountMap}
+                onSendQuickReply={handleSend}
+                onOpenFullCompose={(msg) => openCompose("reply", msg)}
+                onMarkConversationRead={handleMarkConversationRead}
+                onToggleStar={(msg) => void handleToggleStar(msg)}
+                onBack={() => setMobilePane("list")}
+              />
+            ) : (
+              <ReadingPane
+                message={activeMessage}
+                account={activeMessage ? accountMap.get(activeMessage.accountId) : undefined}
+                isPinned={activeMessage ? pinnedIds.has(activeMessage.id) : false}
+                onReply={(msg) => openCompose("reply", msg)}
+                onReplyAll={(msg) => openCompose("reply_all", msg)}
+                onForward={(msg) => openCompose("forward", msg)}
+                onEditDraft={(msg) => openCompose("draft", msg)}
+                onToggleStar={(msg) => void handleToggleStar(msg)}
+                onToggleRead={(msg) => void handleToggleRead(msg)}
+                onTogglePin={(msg) => void handleTogglePin(msg)}
+                onSnooze={(msg, h) => void handleSnooze(msg, h)}
+                onDelete={(msg) => void handleDelete(msg)}
+                onBack={() => setMobilePane("list")}
+              />
+            )}
+          </div>
         </div>
       </div>
+
+      {/* 移动端底部导航栏 */}
+      <nav className="flex shrink-0 items-center justify-around border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] pt-1 md:hidden dark:border-slate-800 dark:bg-slate-950">
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode("list");
+            setMobilePane("list");
+          }}
+          className={`flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10px] font-medium ${
+            viewMode === "list"
+              ? "text-blue-600 dark:text-blue-400"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          <Inbox className="h-4 w-4" />
+          <span>邮件</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode("chat");
+            setMobilePane("list");
+          }}
+          className={`flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10px] font-medium ${
+            viewMode === "chat"
+              ? "text-blue-600 dark:text-blue-400"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          <MessageSquare className="h-4 w-4" />
+          <span>会话</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openCompose("new")}
+          className="flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+        >
+          <PenSquare className="h-4 w-4" />
+          <span>写信</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowServerLogin(true)}
+          className={`flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10px] font-medium ${
+            remoteSession
+              ? "text-emerald-600 dark:text-emerald-400"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          <Cloud className="h-4 w-4" />
+          <span>{remoteSession ? "云端" : "连接"}</span>
+        </button>
+      </nav>
 
       {showAddAccount && providers.length > 0 && (
         <AddAccountModal

@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SERVICE_NAME: &str = "com.asupc.qemail";
 
-/// 使用 Windows Credential Manager (via keyring `windows-native`) 安全存取邮箱密码、
-/// 授权码与 OAuth2 Token；当系统密钥环不可用或 OAuth2 JSON 超出 CredMan 长度上限时，
-/// 回退到本地数据目录持久化存储（避免重启后凭据丢失）。
+/// 桌面端优先使用系统凭据库（Windows Credential Manager / Keychain / Secret Service）存取邮箱密码与 OAuth2 Token；
+/// 当系统密钥环不可用、OAuth2 JSON 超出上限或运行在 Android/iOS 沙盒环境时，
+/// 回退到应用私有数据目录持久化存储。
 pub struct CredentialStore {
     fallback_path: Option<PathBuf>,
     fallback: Mutex<HashMap<String, String>>,
@@ -38,24 +39,26 @@ impl CredentialStore {
     }
 
     pub fn save_secret(&self, account_id: &str, secret: &str) -> Result<(), String> {
-        // 1. 优先写入 Windows 凭据管理器并立即回读校验
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
-            if entry.set_password(secret).is_ok() {
-                if let Ok(saved) = entry.get_password() {
-                    if saved == secret {
-                        // 清理可能存在的旧回退记录
-                        if let Ok(mut map) = self.fallback.lock() {
-                            if map.remove(account_id).is_some() {
-                                let _ = self.persist_fallback(&map);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            // 1. 桌面端优先写入系统凭据管理器并立即回读校验
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
+                if entry.set_password(secret).is_ok() {
+                    if let Ok(saved) = entry.get_password() {
+                        if saved == secret {
+                            if let Ok(mut map) = self.fallback.lock() {
+                                if map.remove(account_id).is_some() {
+                                    let _ = self.persist_fallback(&map);
+                                }
                             }
+                            return Ok(());
                         }
-                        return Ok(());
                     }
                 }
             }
         }
 
-        // 2. 回退到本地持久化文件（防止重启后丢失凭据）
+        // 2. 回退到应用私有数据目录持久化文件
         let mut map = self.fallback.lock().map_err(|e| e.to_string())?;
         map.insert(account_id.to_string(), secret.to_string());
         self.persist_fallback(&map)?;
@@ -63,10 +66,13 @@ impl CredentialStore {
     }
 
     pub fn get_secret(&self, account_id: &str) -> Result<String, String> {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
-            if let Ok(val) = entry.get_password() {
-                if !val.is_empty() {
-                    return Ok(val);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
+                if let Ok(val) = entry.get_password() {
+                    if !val.is_empty() {
+                        return Ok(val);
+                    }
                 }
             }
         }
@@ -77,8 +83,11 @@ impl CredentialStore {
     }
 
     pub fn delete_secret(&self, account_id: &str) {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
-            let _ = entry.delete_credential();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, account_id) {
+                let _ = entry.delete_credential();
+            }
         }
         if let Ok(mut map) = self.fallback.lock() {
             if map.remove(account_id).is_some() {

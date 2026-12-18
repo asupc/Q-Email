@@ -24,9 +24,13 @@ use q_email_core::oauth::{
 };
 use q_email_core::providers::{builtin_providers, detect_provider_by_email};
 use q_email_core::rules::apply_rules_to_message;
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+#[cfg(desktop)]
+use tauri::WindowEvent;
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 struct AppState {
@@ -36,24 +40,33 @@ struct AppState {
 }
 
 fn open_system_browser(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .status();
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(url).status();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(url).status();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = url;
+        return Err("移动端请通过浏览器直接访问外部链接".into());
+    }
 
-    status
-        .map_err(|e| format!("无法唤起系统浏览器: {}", e))
-        .and_then(|s| {
-            if s.success() {
-                Ok(())
-            } else {
-                Err("浏览器进程返回非零状态".into())
-            }
-        })
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        #[cfg(target_os = "windows")]
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .status();
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("open").arg(url).status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = std::process::Command::new("xdg-open").arg(url).status();
+
+        status
+            .map_err(|e| format!("无法唤起系统浏览器: {}", e))
+            .and_then(|s| {
+                if s.success() {
+                    Ok(())
+                } else {
+                    Err("浏览器进程返回非零状态".into())
+                }
+            })
+    }
 }
 
 async fn resolve_valid_secret(
@@ -340,24 +353,33 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_local_path(path: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path))
-        .status();
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open")
-        .args(["-R", &path])
-        .status();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = {
-        let dir = std::path::Path::new(&path)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new(&path));
-        std::process::Command::new("xdg-open").arg(dir).status()
-    };
-    status
-        .map(|_| ())
-        .map_err(|e| format!("无法打开本地文件夹: {}", e))
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = path;
+        return Err("移动端请使用系统文件管理器查看已保存的附件".into());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        #[cfg(target_os = "windows")]
+        let status = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path))
+            .status();
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("open")
+            .args(["-R", &path])
+            .status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = {
+            let dir = std::path::Path::new(&path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(&path));
+            std::process::Command::new("xdg-open").arg(dir).status()
+        };
+        status
+            .map(|_| ())
+            .map_err(|e| format!("无法打开本地文件夹: {}", e))
+    }
 }
 
 #[tauri::command]
@@ -1023,33 +1045,34 @@ async fn sync_headers_fast(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
-            let portable_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .filter(|dir| {
-                    dir.join("portable.flag").exists()
-                        || std::env::var("Q_EMAIL_PORTABLE").ok().as_deref() == Some("1")
-                })
-                .map(|dir| dir.join("data"));
-            let data_dir = match portable_dir {
-                Some(dir) => dir,
-                None => app
-                    .path()
-                    .app_data_dir()
-                    .expect("failed to resolve app data dir"),
-            };
-            std::fs::create_dir_all(&data_dir)?;
-            let db_path = data_dir.join("q-email.db");
-            let db = MailDatabase::open(db_path).expect("failed to open sqlite db");
-            app.manage(AppState {
-                db: Arc::new(db),
-                creds: Arc::new(CredentialStore::new(Some(data_dir.join("credentials.json")))),
-                idle_watching: Arc::new(Mutex::new(HashSet::new())),
-            });
+    let builder = tauri::Builder::default().setup(|app| {
+        let portable_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|dir| {
+                dir.join("portable.flag").exists()
+                    || std::env::var("Q_EMAIL_PORTABLE").ok().as_deref() == Some("1")
+            })
+            .map(|dir| dir.join("data"));
+        let data_dir = match portable_dir {
+            Some(dir) => dir,
+            None => app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve app data dir"),
+        };
+        std::fs::create_dir_all(&data_dir)?;
+        let db_path = data_dir.join("q-email.db");
+        let db = MailDatabase::open(db_path).expect("failed to open sqlite db");
+        app.manage(AppState {
+            db: Arc::new(db),
+            creds: Arc::new(CredentialStore::new(Some(data_dir.join("credentials.json")))),
+            idle_watching: Arc::new(Mutex::new(HashSet::new())),
+        });
 
-            // 配置 Windows 系统托盘菜单：打开主窗口 / 退出程序
+        // 仅桌面端配置系统托盘菜单：打开主窗口 / 退出程序
+        #[cfg(desktop)]
+        {
             let show_item = MenuItem::with_id(app, "show", "打开 Q-Email", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -1073,15 +1096,20 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             let _ = tray.build(app);
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            // 关闭窗口时隐藏到系统托盘，保持后台 IMAP IDLE 推送不断线
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
-            }
-        })
+        }
+        Ok(())
+    });
+
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        // 桌面端关闭窗口时隐藏到系统托盘，保持后台 IMAP IDLE 推送不断线
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let _ = window.hide();
+            api.prevent_close();
+        }
+    });
+
+    builder
         .invoke_handler(tauri::generate_handler![
             list_providers,
             detect_provider,
