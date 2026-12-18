@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { matchProviderLocally } from "../data/providers";
+import { PROVIDER_APP_PASSWORD_LINKS, matchProviderLocally } from "../data/providers";
 import { mailApi } from "../services/tauriBridge";
 import type { AuthMethod, NewAccountInput, ProviderPreset } from "../types/mail";
 
@@ -171,6 +171,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
         : "点击上方浏览器授权自动填充，或直接粘贴 Access Token / 令牌 JSON";
 
   const hasOAuthEndpoints = Boolean(selected.oauthAuthUrl);
+  const appPasswordLinks = PROVIDER_APP_PASSWORD_LINKS[selected.id] ?? [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65">
@@ -240,6 +241,22 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   已启用 RFC 2971 IMAP ID
                 </span>
+              )}
+              {appPasswordLinks.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  {appPasswordLinks.map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 transition hover:bg-blue-100 dark:border-blue-800/80 dark:bg-blue-950/70 dark:text-blue-300 dark:hover:bg-blue-900/70"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      {link.label}
+                    </a>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -352,9 +369,22 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
 
           {/* 密码 / 授权码 / Token 输入框 */}
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-              {secretLabel}
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                {secretLabel}
+              </label>
+              {authMethod === "auth_code" && appPasswordLinks[0] && (
+                <a
+                  href={appPasswordLinks[0].url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  去申请应用专用密码 / 授权码
+                </a>
+              )}
+            </div>
             <div className="relative">
               <input
                 type={showSecret ? "text" : "password"}

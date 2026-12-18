@@ -145,3 +145,53 @@ export function matchProviderLocally(email: string): ProviderPreset | null {
   }
   return found;
 }
+
+export interface AppPasswordLink {
+  label: string;
+  url: string;
+}
+
+export const PROVIDER_APP_PASSWORD_LINKS: Record<string, AppPasswordLink[]> = {
+  qq: [
+    { label: "QQ 邮箱授权码申请指引", url: "https://help.mail.qq.com/detail/0/1087" },
+    { label: "打开 QQ 邮箱网页版", url: "https://mail.qq.com/" },
+  ],
+  exmail: [
+    {
+      label: "客户端专用密码获取指引",
+      url: "https://open.work.weixin.qq.com/help2/pc/19902",
+    },
+    { label: "打开腾讯企业邮网页版", url: "https://exmail.qq.com/" },
+  ],
+  netease163: [
+    {
+      label: "网易授权密码申请指引",
+      url: "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089",
+    },
+    { label: "打开网易 163 邮箱", url: "https://mail.163.com/" },
+  ],
+  microsoft: [
+    {
+      label: "个人账号应用密码指引",
+      url: "https://support.microsoft.com/en-us/accounts-billing/manage/how-to-get-and-use-app-passwords",
+    },
+    {
+      label: "工作/学校账号安全信息页",
+      url: "https://myaccount.microsoft.com/",
+    },
+  ],
+  gmail: [
+    {
+      label: "直达 Google 应用专用密码页",
+      url: "https://myaccount.google.com/apppasswords",
+    },
+  ],
+  alimail: [
+    {
+      label: "三方客户端安全密码指引",
+      url: "https://help.aliyun.com/zh/document_detail/444269.html",
+    },
+    { label: "打开阿里企业邮箱", url: "https://qiye.aliyun.com/" },
+  ],
+  custom: [],
+};
