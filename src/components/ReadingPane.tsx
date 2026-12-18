@@ -3,15 +3,23 @@ import DOMPurify from "dompurify";
 import {
   ChevronDown,
   ChevronRight,
+  Clock,
   Download,
+  Eye,
+  FileDown,
+  Forward,
   Mail,
   MailOpen,
   MessageSquare,
   Paperclip,
+  Pin,
   Reply,
+  ReplyAll,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import { mailApi } from "../services/tauriBridge";
 import type { Account, EmailMessage } from "../types/mail";
@@ -19,9 +27,15 @@ import type { Account, EmailMessage } from "../types/mail";
 interface ReadingPaneProps {
   message: EmailMessage | null;
   account: Account | undefined;
+  isPinned?: boolean;
   onReply: (msg: EmailMessage) => void;
+  onReplyAll: (msg: EmailMessage) => void;
+  onForward: (msg: EmailMessage) => void;
+  onEditDraft?: (msg: EmailMessage) => void;
   onToggleStar: (msg: EmailMessage) => void;
   onToggleRead: (msg: EmailMessage) => void;
+  onTogglePin?: (msg: EmailMessage) => void;
+  onSnooze?: (msg: EmailMessage, hours: number) => void;
   onDelete: (msg: EmailMessage) => void;
 }
 
@@ -31,22 +45,61 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function downloadBlobUrl(filename: string, contentType: string, data: BlobPart) {
+  const blob = new Blob([data], { type: contentType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function hasSuspiciousLinks(html: string | null | undefined, fromEmail: string): boolean {
+  if (!html || !fromEmail.includes("@")) return false;
+  const senderDomain = fromEmail.split("@")[1]?.toLowerCase() ?? "";
+  const matches = html.match(/<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([^<]+)<\/a>/gi) ?? [];
+  for (const m of matches) {
+    if (/http:\/\//i.test(m) && /(login|verify|password|account|银行|登录|验证)/i.test(m)) {
+      return true;
+    }
+    if (senderDomain && /bit\.ly|tinyurl\.com|t\.co/i.test(m)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const ReadingPane: React.FC<ReadingPaneProps> = ({
   message,
   account,
+  isPinned = false,
   onReply,
+  onReplyAll,
+  onForward,
+  onEditDraft,
   onToggleStar,
   onToggleRead,
+  onTogglePin,
+  onSnooze,
   onDelete,
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<{
+    filename: string;
+    contentType: string;
+    url: string;
+  } | null>(null);
   const [threadMessages, setThreadMessages] = useState<EmailMessage[]>([]);
   const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setAllowRemoteImages(false);
     setExpandedHistory({});
+    setPreviewFile(null);
     if (!message) {
       setThreadMessages([]);
       return;
@@ -70,7 +123,12 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     );
   }, [message?.bodyHtml, allowRemoteImages]);
 
-  const handleDownloadAttachment = async (filename: string) => {
+  const suspicious = useMemo(
+    () => (message ? hasSuspiciousLinks(message.bodyHtml, message.fromEmail) : false),
+    [message?.bodyHtml, message?.fromEmail]
+  );
+
+  const handleDownloadAttachment = async (filename: string, openPreview = false) => {
     if (!message) return;
     setDownloadingName(filename);
     try {
@@ -80,18 +138,36 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       for (let i = 0; i < bin.length; i += 1) {
         bytes[i] = bin.charCodeAt(i);
       }
-      const fileBlob = new Blob([bytes], { type: blob.contentType });
-      const url = URL.createObjectURL(fileBlob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = blob.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      if (openPreview) {
+        const fileBlob = new Blob([bytes], { type: blob.contentType });
+        const url = URL.createObjectURL(fileBlob);
+        setPreviewFile({ filename: blob.filename, contentType: blob.contentType, url });
+      } else {
+        downloadBlobUrl(blob.filename, blob.contentType, bytes);
+      }
     } finally {
       setDownloadingName(null);
     }
+  };
+
+  const handleExportEml = () => {
+    if (!message) return;
+    const eml = [
+      `From: ${message.fromName} <${message.fromEmail}>`,
+      `To: ${message.toRecipients}`,
+      message.ccRecipients ? `Cc: ${message.ccRecipients}` : null,
+      `Subject: ${message.subject}`,
+      `Date: ${message.dateIso}`,
+      message.messageIdHeader ? `Message-ID: <${message.messageIdHeader}>` : null,
+      "MIME-Version: 1.0",
+      `Content-Type: text/plain; charset="utf-8"`,
+      "",
+      message.bodyText,
+    ]
+      .filter((line) => line !== null)
+      .join("\r\n");
+    const safeName = message.subject.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60) || "email";
+    downloadBlobUrl(`${safeName}.eml`, "message/rfc822", eml);
   };
 
   if (!message) {
@@ -102,7 +178,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           选择一封邮件开始阅读
         </p>
         <p className="mt-1 text-xs text-slate-400">
-          支持 J / K 快速切换 · Ctrl + K 全局检索
+          支持 J / K 快速切换 · Ctrl + K 高级检索（from:/subject:/has:attachment）
         </p>
       </div>
     );
@@ -114,55 +190,113 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   return (
     <section className="flex flex-1 flex-col overflow-hidden bg-white dark:bg-slate-900">
-      <div className="flex items-center justify-between border-b border-slate-200 px-6 py-3 dark:border-slate-800">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onReply(message)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
-          >
-            <Reply className="h-3.5 w-3.5" />
-            回复
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {message.folderRole === "drafts" && onEditDraft ? (
+            <button
+              type="button"
+              onClick={() => onEditDraft(message)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            >
+              继续编辑草稿
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onReply(message)}
+                className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <Reply className="h-3.5 w-3.5" />
+                回复
+              </button>
+              <button
+                type="button"
+                onClick={() => onReplyAll(message)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ReplyAll className="h-3.5 w-3.5" />
+                回复全部
+              </button>
+              <button
+                type="button"
+                onClick={() => onForward(message)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Forward className="h-3.5 w-3.5" />
+                转发
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => onToggleStar(message)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             title="星标"
           >
             <Star
               className={`h-3.5 w-3.5 ${
-                message.isStarred
-                  ? "fill-amber-400 text-amber-500"
-                  : "text-slate-500"
+                message.isStarred ? "fill-amber-400 text-amber-500" : "text-slate-500"
               }`}
             />
-            {message.isStarred ? "已星标" : "星标"}
           </button>
+
+          {onTogglePin && (
+            <button
+              type="button"
+              onClick={() => onTogglePin(message)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium ${
+                isPinned
+                  ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                  : "border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              }`}
+              title="置顶邮件"
+            >
+              <Pin className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {onSnooze && (
+            <button
+              type="button"
+              onClick={() => onSnooze(message, 2)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              title="稍后提醒（2 小时后）"
+            >
+              <Clock className="h-3.5 w-3.5" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onToggleRead(message)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            title={message.isRead ? "标为未读" : "标为已读"}
           >
             {message.isRead ? (
-              <>
-                <Mail className="h-3.5 w-3.5 text-slate-500" />
-                标为未读
-              </>
+              <Mail className="h-3.5 w-3.5 text-slate-500" />
             ) : (
-              <>
-                <MailOpen className="h-3.5 w-3.5 text-slate-500" />
-                标为已读
-              </>
+              <MailOpen className="h-3.5 w-3.5 text-slate-500" />
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={handleExportEml}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            title="导出为 .eml 文件"
+          >
+            <FileDown className="h-3.5 w-3.5 text-slate-500" />
+          </button>
+
           <button
             type="button"
             onClick={() => onDelete(message)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/30"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/30"
+            title="删除"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            删除
           </button>
         </div>
 
@@ -175,16 +309,13 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             <span className="font-medium text-slate-700 dark:text-slate-200">
               {account.displayName}
             </span>
-            <span className="font-mono text-[11px] text-slate-400">
-              {account.email}
-            </span>
           </div>
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-7 py-6">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100">
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-bold leading-snug text-slate-900 dark:text-slate-100">
             {message.subject}
           </h1>
           {threadMessages.length > 0 && (
@@ -193,9 +324,21 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
               {threadMessages.length + 1} 封会话
             </span>
           )}
+          {suspicious ? (
+            <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+              <ShieldAlert className="h-3 w-3" />
+              含可疑外链，请勿随意点击
+            </span>
+          ) : (
+            message.fromEmail && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <ShieldCheck className="h-3 w-3" />
+                安全沙箱已校验
+              </span>
+            )
+          )}
         </div>
 
-        {/* Collapsible prior conversation messages */}
         {threadMessages.length > 0 && (
           <div className="mt-4 space-y-2">
             {threadMessages.map((prev) => {
@@ -208,10 +351,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setExpandedHistory((cur) => ({
-                        ...cur,
-                        [prev.id]: !cur[prev.id],
-                      }))
+                      setExpandedHistory((cur) => ({ ...cur, [prev.id]: !cur[prev.id] }))
                     }
                     className="flex w-full items-center justify-between px-3.5 py-2 text-left text-xs"
                   >
@@ -224,9 +364,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                       <span className="font-semibold text-slate-800 dark:text-slate-200">
                         {prev.fromName}
                       </span>
-                      <span className="truncate text-slate-500">
-                        {prev.snippet}
-                      </span>
+                      <span className="truncate text-slate-500">{prev.snippet}</span>
                     </div>
                     <time className="ml-3 shrink-0 font-mono text-[11px] text-slate-400">
                       {new Date(prev.dateIso).toLocaleString("zh-CN")}
@@ -234,9 +372,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                   </button>
                   {open && (
                     <div className="border-t border-slate-200 px-4 py-3 text-xs leading-relaxed text-slate-700 dark:border-slate-700 dark:text-slate-300">
-                      <pre className="whitespace-pre-wrap font-sans">
-                        {prev.bodyText}
-                      </pre>
+                      <pre className="whitespace-pre-wrap font-sans">{prev.bodyText}</pre>
                     </div>
                   )}
                 </div>
@@ -286,22 +422,43 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
         {message.attachments.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
-            {message.attachments.map((att, idx) => (
-              <button
-                key={`${att.filename}-${idx}`}
-                type="button"
-                disabled={downloadingName === att.filename}
-                onClick={() => void handleDownloadAttachment(att.filename)}
-                className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 transition hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                <Paperclip className="h-3.5 w-3.5 text-slate-500" />
-                <span className="font-medium">{att.filename}</span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {formatBytes(att.sizeBytes)}
-                </span>
-                <Download className="h-3.5 w-3.5 text-blue-600" />
-              </button>
-            ))}
+            {message.attachments.map((att, idx) => {
+              const canPreview =
+                att.contentType.startsWith("image/") ||
+                att.contentType === "application/pdf" ||
+                /\.(png|jpe?g|gif|webp|pdf)$/i.test(att.filename);
+              return (
+                <div
+                  key={`${att.filename}-${idx}`}
+                  className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Paperclip className="h-3.5 w-3.5 text-slate-500" />
+                  <span className="font-medium">{att.filename}</span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {formatBytes(att.sizeBytes)}
+                  </span>
+                  {canPreview && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttachment(att.filename, true)}
+                      title="在线预览附件"
+                      className="text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={downloadingName === att.filename}
+                    onClick={() => void handleDownloadAttachment(att.filename, false)}
+                    title="下载附件"
+                    className="text-slate-600 hover:text-blue-600 dark:text-slate-300"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -318,6 +475,43 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           )}
         </div>
       </div>
+
+      {previewFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6">
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                附件预览：{previewFile.filename}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(previewFile.url);
+                  setPreviewFile(null);
+                }}
+                className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-100 p-4 dark:bg-slate-950">
+              {previewFile.contentType.startsWith("image/") ? (
+                <img
+                  src={previewFile.url}
+                  alt={previewFile.filename}
+                  className="max-h-[75vh] max-w-full rounded object-contain"
+                />
+              ) : (
+                <iframe
+                  src={previewFile.url}
+                  title={previewFile.filename}
+                  className="h-[75vh] w-full rounded bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

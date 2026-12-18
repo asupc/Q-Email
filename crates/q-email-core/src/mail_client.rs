@@ -661,6 +661,188 @@ pub async fn sync_sent_with_attachments(
     Ok(bundles)
 }
 
+fn find_folder_in_list_by_role(lines: &[String], role: &str) -> Option<String> {
+    let (attr, candidates): (&str, &[&str]) = match role {
+        "sent" => return find_sent_mailbox_in_list(lines),
+        "drafts" => ("\\Drafts", &["Drafts", "[Gmail]/Drafts", "&g0l6P3ux-", "草稿箱"]),
+        "trash" => ("\\Trash", &["Deleted Messages", "Deleted Items", "Trash", "[Gmail]/Trash", "&XfJSIJZk-", "已删除"]),
+        "junk" => ("\\Junk", &["Junk", "Spam", "[Gmail]/Spam", "&V4NXPpCuTvY-", "垃圾邮件"]),
+        _ => return None,
+    };
+    let attr_lower = attr.to_ascii_lowercase();
+    for line in lines {
+        if line.to_ascii_lowercase().contains(&attr_lower) {
+            if let Some(name) = extract_list_mailbox_name(line) {
+                return Some(name);
+            }
+        }
+    }
+    let names: Vec<String> = lines
+        .iter()
+        .filter_map(|l| extract_list_mailbox_name(l))
+        .collect();
+    for cand in candidates {
+        if let Some(found) = names.iter().find(|n| n.eq_ignore_ascii_case(cand)) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// 获取远端 IMAP 全部文件夹列表（用于自定义文件夹浏览）
+pub async fn list_remote_folders(account: &Account, secret: &str) -> Result<Vec<String>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let lines = session.command(r#"LIST "" "*""#).await?;
+    session.logout().await;
+    let mut out = Vec::new();
+    for l in lines {
+        if let Some(name) = extract_list_mailbox_name(&l) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 同步指定角色文件夹（drafts / trash / junk）或远端自定义文件夹名
+pub async fn sync_folder_by_role(
+    account: &Account,
+    secret: &str,
+    folder_role: &str,
+    limit: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let lines = session.command(r#"LIST "" "*""#).await?;
+    let Some(remote_name) = find_folder_in_list_by_role(&lines, folder_role) else {
+        session.logout().await;
+        return Ok(vec![]);
+    };
+    let exists = match session.select_folder_exists(&remote_name).await {
+        Ok(c) => c,
+        Err(_) => {
+            session.logout().await;
+            return Ok(vec![]);
+        }
+    };
+    if exists == 0 {
+        session.logout().await;
+        return Ok(vec![]);
+    }
+    let start = exists.saturating_sub(limit).saturating_add(1).max(1);
+    let mut bundles = session.fetch_inbox_range(account, start, exists).await?;
+    for b in &mut bundles {
+        b.message.folder_role = folder_role.into();
+    }
+    session.logout().await;
+    Ok(bundles)
+}
+
+/// 获取远端“已发送”文件夹总封数（支持全量分批同步）
+pub async fn get_sent_total_count(account: &Account, secret: &str) -> Result<Option<(String, usize)>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let Some(sent_name) = session.discover_sent_folder().await? else {
+        session.logout().await;
+        return Ok(None);
+    };
+    let exists = session.select_folder_exists(&sent_name).await.unwrap_or(0);
+    session.logout().await;
+    Ok(Some((sent_name, exists)))
+}
+
+/// 按序号区间分批拉取远端“已发送”文件夹邮件
+pub async fn sync_sent_range(
+    account: &Account,
+    secret: &str,
+    remote_name: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let _ = session.select_folder_exists(remote_name).await?;
+    let mut bundles = session.fetch_inbox_range(account, start, end).await?;
+    for b in &mut bundles {
+        b.message.folder_role = "sent".into();
+        b.message.is_read = true;
+    }
+    session.logout().await;
+    Ok(bundles)
+}
+
+/// 快速仅同步邮件头（不拉取大附件），提升大邮箱首屏速度
+pub async fn sync_inbox_headers_only(
+    account: &Account,
+    secret: &str,
+    limit: usize,
+) -> Result<Vec<ParsedEmailBundle>> {
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    let exists = session.select_inbox_exists().await?;
+    if exists == 0 {
+        session.logout().await;
+        return Ok(vec![]);
+    }
+    let start = exists.saturating_sub(limit).saturating_add(1).max(1);
+    let range = format!("{}:{}", start, exists);
+    session.tag_seq += 1;
+    let tag = format!("A{:04}", session.tag_seq);
+    let wire = format!("{} FETCH {} (UID FLAGS BODY.PEEK[HEADER])\r\n", tag, range);
+    session.writer.write_all(wire.as_bytes()).await?;
+    session.writer.flush().await?;
+    let mut bundles = Vec::new();
+    let mut fallback_idx = start;
+    loop {
+        let mut header_bytes = Vec::new();
+        let n = session.reader.read_until(b'\n', &mut header_bytes).await?;
+        if n == 0 {
+            break;
+        }
+        let header_line = String::from_utf8_lossy(&header_bytes);
+        if header_line.starts_with(&tag) {
+            break;
+        }
+        if !header_line.starts_with("* ") || !header_line.contains("FETCH") {
+            continue;
+        }
+        if let Some(lit_len) = parse_literal_len(&header_line) {
+            let mut raw = vec![0u8; lit_len];
+            session.reader.read_exact(&mut raw).await?;
+            let mut trailer = Vec::new();
+            let _ = session.reader.read_until(b'\n', &mut trailer).await?;
+            let meta = format!("{} {}", header_line, String::from_utf8_lossy(&trailer));
+            let uid = extract_uid(&meta).unwrap_or(fallback_idx as i64);
+            let is_read = meta.contains("\\Seen");
+            let is_starred = meta.contains("\\Flagged");
+            fallback_idx += 1;
+            let mut bundle = parse_raw_mime_with_attachments(account, uid, is_read, is_starred, &raw);
+            if bundle.message.body_text.trim().is_empty() {
+                bundle.message.body_text = "[快速同步仅拉取邮件头，点击同步可获取完整正文与附件]".into();
+                bundle.message.snippet = bundle.message.body_text.clone();
+            }
+            bundles.push(bundle);
+        }
+    }
+    session.logout().await;
+    Ok(bundles)
+}
+
+/// 远端删除邮件：标记 \Deleted 并执行 EXPUNGE（与本地移入回收站联动）
+pub async fn mark_remote_deleted(account: &Account, secret: &str, uid: i64) -> Result<()> {
+    if uid <= 0 {
+        return Ok(());
+    }
+    let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
+    session.login(account, secret).await?;
+    session.store_flags(uid, &["\\Deleted"], &[]).await?;
+    let _ = session.command("EXPUNGE").await;
+    session.logout().await;
+    Ok(())
+}
+
 pub async fn idle_wait_once(
     account: &Account,
     secret: &str,
@@ -719,6 +901,15 @@ pub async fn send_smtp_email(
                 .parse()
                 .map_err(|e| MailError::InvalidInput(format!("抄送人无效 {}: {}", cc, e)))?;
             builder = builder.cc(addr);
+        }
+    }
+    for bcc in &req.bcc {
+        if !bcc.trim().is_empty() {
+            let addr = bcc
+                .trim()
+                .parse()
+                .map_err(|e| MailError::InvalidInput(format!("密送人无效 {}: {}", bcc, e)))?;
+            builder = builder.bcc(addr);
         }
     }
 

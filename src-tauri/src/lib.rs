@@ -8,13 +8,15 @@ use chrono::Utc;
 use credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
-    get_inbox_total_count, idle_wait_once, send_smtp_email, set_imap_flags, sync_inbox_range,
-    sync_inbox_with_attachments, sync_sent_with_attachments, test_imap_connection,
+    get_inbox_total_count, get_sent_total_count, idle_wait_once, list_remote_folders,
+    mark_remote_deleted, send_smtp_email, set_imap_flags, sync_folder_by_role,
+    sync_inbox_headers_only, sync_inbox_range, sync_inbox_with_attachments, sync_sent_range,
+    sync_sent_with_attachments, test_imap_connection,
 };
 use q_email_core::models::{
-    Account, AttachmentBlob, AuthMethod, EmailMessage, Folder, IdleNotification, MailRule,
-    NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, ProviderPreset, SendMailRequest,
-    SyncReport,
+    Account, AttachmentBlob, AuthMethod, ContactItem, EmailMessage, Folder, IdleNotification,
+    MailRule, NewAccountInput, NewRuleInput, OAuthTokenSet, OutboxItem, ProviderPreset,
+    SaveDraftInput, SendMailRequest, SyncReport, UnreadCounts,
 };
 use q_email_core::oauth::{
     bind_loopback_listener, build_authorize_url, exchange_code_for_token, generate_pkce,
@@ -237,7 +239,7 @@ fn search_messages(
 ) -> Result<Vec<EmailMessage>, String> {
     state
         .db
-        .search_messages(&query, limit.unwrap_or(100))
+        .search_messages_advanced(&query, limit.unwrap_or(150))
         .map_err(|e| e.to_string())
 }
 
@@ -298,6 +300,23 @@ async fn sync_account(
                         &att.content_type,
                         &att.bytes,
                     );
+                }
+            }
+        }
+    }
+    for role in ["drafts", "trash", "junk"] {
+        if let Ok(role_bundles) = sync_folder_by_role(&account, &secret, role, 30).await {
+            for bundle in role_bundles {
+                if let Ok(msg_id) = state.db.upsert_message(&bundle.message) {
+                    total_count += 1;
+                    for att in bundle.attachments {
+                        let _ = state.db.save_attachment_blob(
+                            &msg_id,
+                            &att.filename,
+                            &att.content_type,
+                            &att.bytes,
+                        );
+                    }
                 }
             }
         }
@@ -385,20 +404,32 @@ async fn sync_all_history(
         end = start - 1;
     }
 
-    // 同步远端“已发送”文件夹（最多拉取最新 200 封）
-    if let Ok(sent_bundles) = sync_sent_with_attachments(&account, &secret, 200).await {
-        for bundle in sent_bundles {
-            if let Ok(msg_id) = state.db.upsert_message(&bundle.message) {
-                fetched_total += 1;
-                for att in bundle.attachments {
-                    let _ = state.db.save_attachment_blob(
-                        &msg_id,
-                        &att.filename,
-                        &att.content_type,
-                        &att.bytes,
-                    );
+    // 分批全量回溯远端“已发送”文件夹（每批 50 封，无 200 封上限）
+    if let Ok(Some((sent_name, sent_total))) = get_sent_total_count(&account, &secret).await {
+        let mut s_end = sent_total;
+        while s_end >= 1 {
+            let s_start = s_end.saturating_sub(step).saturating_add(1).max(1);
+            if let Ok(sent_bundles) =
+                sync_sent_range(&account, &secret, &sent_name, s_start, s_end).await
+            {
+                for bundle in sent_bundles {
+                    if let Ok(msg_id) = state.db.upsert_message(&bundle.message) {
+                        fetched_total += 1;
+                        for att in bundle.attachments {
+                            let _ = state.db.save_attachment_blob(
+                                &msg_id,
+                                &att.filename,
+                                &att.content_type,
+                                &att.bytes,
+                            );
+                        }
+                    }
                 }
             }
+            if s_start == 1 {
+                break;
+            }
+            s_end = s_start - 1;
         }
     }
 
@@ -603,10 +634,27 @@ fn toggle_message_star(state: State<'_, AppState>, message_id: String) -> Result
 
 #[tauri::command]
 fn delete_message(state: State<'_, AppState>, message_id: String) -> Result<(), String> {
+    let maybe_msg = state.db.get_message(&message_id).ok().flatten();
     state
         .db
         .move_to_trash(&message_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(msg) = maybe_msg {
+        if msg.folder_role == "inbox" && msg.uid > 0 {
+            let db = state.db.clone();
+            let creds = state.creds.clone();
+            let acc_id = msg.account_id;
+            let uid = msg.uid;
+            tauri::async_runtime::spawn(async move {
+                if let Ok(Some(acc)) = db.get_account(&acc_id) {
+                    if let Ok(secret) = resolve_valid_secret(&creds, &acc).await {
+                        let _ = mark_remote_deleted(&acc, &secret, uid).await;
+                    }
+                }
+            });
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -745,6 +793,129 @@ async fn start_idle_watch(
     Ok(true)
 }
 
+#[tauri::command]
+fn get_unread_counts(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<UnreadCounts, String> {
+    state
+        .db
+        .get_unread_counts(account_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mark_all_read(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    folder_role: String,
+) -> Result<usize, String> {
+    state
+        .db
+        .mark_all_read(account_id.as_deref(), &folder_role)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_draft(state: State<'_, AppState>, input: SaveDraftInput) -> Result<String, String> {
+    state.db.save_draft(&input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_draft(state: State<'_, AppState>, draft_id: String) -> Result<(), String> {
+    state.db.delete_draft(&draft_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_contacts(state: State<'_, AppState>, limit: Option<i64>) -> Result<Vec<ContactItem>, String> {
+    state
+        .db
+        .list_contacts(limit.unwrap_or(100))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_pin(state: State<'_, AppState>, message_id: String) -> Result<bool, String> {
+    state.db.toggle_pin(&message_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_pinned_ids(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.db.list_pinned_ids().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_snooze(
+    state: State<'_, AppState>,
+    message_id: String,
+    until_iso: Option<String>,
+) -> Result<(), String> {
+    state
+        .db
+        .set_snooze(&message_id, until_iso.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_app_pref(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    state.db.get_kv(&key).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_app_pref(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    state.db.set_kv(&key, &value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_folder_mbox(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    folder_role: String,
+) -> Result<String, String> {
+    state
+        .db
+        .export_folder_mbox(account_id.as_deref(), &folder_role)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_remote_folders(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<Vec<String>, String> {
+    let account = state
+        .db
+        .get_account(&account_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
+    list_remote_folders(&account, &secret)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_headers_fast(
+    state: State<'_, AppState>,
+    account_id: String,
+    limit: Option<usize>,
+) -> Result<usize, String> {
+    let account = state
+        .db
+        .get_account(&account_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let secret = resolve_valid_secret(&state.creds, &account).await?;
+    let bundles = sync_inbox_headers_only(&account, &secret, limit.unwrap_or(100))
+        .await
+        .map_err(|e| e.to_string())?;
+    let count = bundles.len();
+    for bundle in bundles {
+        let _ = state.db.upsert_message(&bundle.message);
+    }
+    Ok(count)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -833,7 +1004,20 @@ pub fn run() {
             toggle_rule,
             delete_rule,
             start_oauth_login,
-            start_idle_watch
+            start_idle_watch,
+            get_unread_counts,
+            mark_all_read,
+            save_draft,
+            delete_draft,
+            list_contacts,
+            toggle_pin,
+            list_pinned_ids,
+            set_snooze,
+            get_app_pref,
+            set_app_pref,
+            export_folder_mbox,
+            fetch_remote_folders,
+            sync_headers_fast
         ])
         .run(tauri::generate_context!())
         .expect("error while running Q-Email application");

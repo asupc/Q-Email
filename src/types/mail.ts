@@ -94,6 +94,7 @@ export interface SendMailRequest {
   accountId: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
   subject: string;
   bodyText: string;
   bodyHtml?: string | null;
@@ -133,3 +134,26 @@ export interface NewRuleInput {
   contains: string;
   action: RuleAction;
 }
+
+export interface UnreadCounts {
+  totalInbox: number;
+  byAccount: Record<string, number>;
+  byFolder: Record<string, number>;
+}
+
+export interface ContactItem {
+  name: string;
+  email: string;
+}
+
+export interface SaveDraftInput {
+  id?: string | null;
+  accountId: string;
+  to: string;
+  cc: string;
+  subject: string;
+  bodyText: string;
+  bodyHtml?: string | null;
+}
+
+export type ComposeMode = "new" | "reply" | "reply_all" | "forward" | "draft";

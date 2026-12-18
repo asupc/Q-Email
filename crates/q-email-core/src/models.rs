@@ -130,11 +130,40 @@ pub struct SendMailRequest {
     pub account_id: String,
     pub to: Vec<String>,
     pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
     pub subject: String,
     pub body_text: String,
     pub body_html: Option<String>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadCounts {
+    pub total_inbox: i64,
+    pub by_account: std::collections::HashMap<String, i64>,
+    pub by_folder: std::collections::HashMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactItem {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDraftInput {
+    pub id: Option<String>,
+    pub account_id: String,
+    pub to: String,
+    pub cc: String,
+    pub subject: String,
+    pub body_text: String,
+    pub body_html: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

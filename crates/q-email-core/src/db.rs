@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::models::{
     Account, AttachmentBlob, AttachmentMeta, AuthMethod, EmailMessage, Folder, MailRule,
-    NewAccountInput, NewRuleInput, OutboxItem, RuleAction, RuleField, SendMailRequest,
+    ContactItem, NewAccountInput, NewRuleInput, OutboxItem, RuleAction, RuleField,
+    SaveDraftInput, SendMailRequest, UnreadCounts,
 };
 use crate::{MailError, Result};
 
@@ -126,6 +127,11 @@ impl MailDatabase {
             CREATE INDEX IF NOT EXISTS idx_messages_date
                 ON messages(date_iso DESC);
 
+            CREATE TABLE IF NOT EXISTS app_kv (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 message_pk UNINDEXED,
                 subject,
@@ -136,6 +142,9 @@ impl MailDatabase {
             );
             "#,
         )?;
+        // 幂等增量列迁移（旧库无痛升级）
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN snoozed_until TEXT", []);
         Ok(())
     }
 
@@ -671,6 +680,7 @@ impl MailDatabase {
                 account_id: row.get(1)?,
                 to: vec![],
                 cc: vec![],
+                bcc: vec![],
                 subject: "(损坏的队列记录)".into(),
                 body_text: String::new(),
                 body_html: None,
@@ -782,6 +792,303 @@ fn str_to_rule_action(s: &str) -> RuleAction {
     }
 }
 
+impl MailDatabase {
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            "SELECT value FROM app_kv WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO app_kv (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_unread_counts(&self, account_id: Option<&str>) -> Result<UnreadCounts> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut by_account = std::collections::HashMap::new();
+        let mut total_inbox = 0i64;
+        {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, COUNT(*) FROM messages WHERE folder_role = 'inbox' AND is_read = 0 GROUP BY account_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (acc_id, cnt) = row?;
+                total_inbox += cnt;
+                by_account.insert(acc_id, cnt);
+            }
+        }
+        let mut by_folder = std::collections::HashMap::new();
+        if let Some(acc) = account_id {
+            let mut stmt = conn.prepare(
+                "SELECT folder_role, COUNT(*) FROM messages WHERE account_id = ?1 AND is_read = 0 GROUP BY folder_role",
+            )?;
+            let rows = stmt.query_map(params![acc], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (role, cnt) = row?;
+                by_folder.insert(role, cnt);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT folder_role, COUNT(*) FROM messages WHERE is_read = 0 GROUP BY folder_role",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (role, cnt) = row?;
+                by_folder.insert(role, cnt);
+            }
+        }
+        Ok(UnreadCounts {
+            total_inbox,
+            by_account,
+            by_folder,
+        })
+    }
+
+    pub fn mark_all_read(&self, account_id: Option<&str>, folder_role: &str) -> Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let n = if let Some(acc) = account_id {
+            conn.execute(
+                "UPDATE messages SET is_read = 1 WHERE account_id = ?1 AND folder_role = ?2 AND is_read = 0",
+                params![acc, folder_role],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE messages SET is_read = 1 WHERE folder_role = ?1 AND is_read = 0",
+                params![folder_role],
+            )?
+        };
+        Ok(n)
+    }
+
+    pub fn save_draft(&self, input: &SaveDraftInput) -> Result<String> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let id = input.id.clone().unwrap_or_else(|| format!("draft-{}", Uuid::new_v4()));
+        let now = Utc::now().to_rfc3339();
+        let uid = Utc::now().timestamp_millis();
+        let snippet: String = input.body_text.chars().take(120).collect();
+        let subject = if input.subject.trim().is_empty() {
+            "(草稿)"
+        } else {
+            input.subject.trim()
+        };
+        conn.execute(
+            r#"
+            INSERT INTO messages (
+                id, account_id, folder_role, uid, message_id_header, thread_id,
+                subject, from_name, from_email, to_recipients, cc_recipients,
+                snippet, body_text, body_html, date_iso, is_read, is_starred,
+                has_attachments, attachments_json
+            ) VALUES (?1, ?2, 'drafts', ?3, NULL, ?1, ?4, '我 (草稿)', '', ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, '[]')
+            ON CONFLICT(id) DO UPDATE SET
+                account_id = excluded.account_id,
+                subject = excluded.subject,
+                to_recipients = excluded.to_recipients,
+                cc_recipients = excluded.cc_recipients,
+                snippet = excluded.snippet,
+                body_text = excluded.body_text,
+                body_html = excluded.body_html,
+                date_iso = excluded.date_iso
+            "#,
+            params![
+                id,
+                input.account_id,
+                uid,
+                subject,
+                input.to,
+                input.cc,
+                snippet,
+                input.body_text,
+                input.body_html,
+                now
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn delete_draft(&self, draft_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "DELETE FROM messages WHERE id = ?1 AND folder_role = 'drafts'",
+            params![draft_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_contacts(&self, limit: i64) -> Result<Vec<ContactItem>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT from_name, from_email, COUNT(*) AS cnt
+            FROM messages
+            WHERE from_email != '' AND from_email LIKE '%@%'
+            GROUP BY LOWER(from_email)
+            ORDER BY cnt DESC
+            LIMIT ?1
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |r| {
+                Ok(ContactItem {
+                    name: r.get(0)?,
+                    email: r.get(1)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn toggle_pin(&self, message_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let cur: i32 = conn
+            .query_row(
+                "SELECT is_pinned FROM messages WHERE id = ?1",
+                params![message_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let next = if cur == 0 { 1 } else { 0 };
+        conn.execute(
+            "UPDATE messages SET is_pinned = ?1 WHERE id = ?2",
+            params![next, message_id],
+        )?;
+        Ok(next == 1)
+    }
+
+    pub fn set_snooze(&self, message_id: &str, until_iso: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE messages SET snoozed_until = ?1 WHERE id = ?2",
+            params![until_iso, message_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pinned_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare("SELECT id FROM messages WHERE is_pinned = 1")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 高级搜索：支持 from: / to: / subject: / has:attachment / before:YYYY-MM-DD / after:YYYY-MM-DD
+    pub fn search_messages_advanced(&self, query: &str, limit: i64) -> Result<Vec<EmailMessage>> {
+        let q = query.trim();
+        let has_operator = ["from:", "to:", "subject:", "has:attachment", "before:", "after:"]
+            .iter()
+            .any(|op| q.to_ascii_lowercase().contains(op));
+        if !has_operator {
+            return self.search_messages(q, limit);
+        }
+
+        let mut clauses: Vec<String> = Vec::new();
+        let mut free_terms: Vec<String> = Vec::new();
+        let mut values: Vec<String> = Vec::new();
+
+        for token in q.split_whitespace() {
+            let lower = token.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("from:") {
+                if !v.is_empty() {
+                    let pat = format!("%{}%", v);
+                    clauses.push("(LOWER(from_email) LIKE ? OR LOWER(from_name) LIKE ?)".into());
+                    values.push(pat.clone());
+                    values.push(pat);
+                }
+            } else if let Some(v) = lower.strip_prefix("to:") {
+                if !v.is_empty() {
+                    clauses.push("LOWER(to_recipients) LIKE ?".into());
+                    values.push(format!("%{}%", v));
+                }
+            } else if let Some(v) = lower.strip_prefix("subject:") {
+                if !v.is_empty() {
+                    clauses.push("LOWER(subject) LIKE ?".into());
+                    values.push(format!("%{}%", v));
+                }
+            } else if lower == "has:attachment" || lower == "has:attachments" {
+                clauses.push("has_attachments = 1".into());
+            } else if let Some(v) = lower.strip_prefix("after:") {
+                if !v.is_empty() {
+                    clauses.push("date_iso >= ?".into());
+                    values.push(v.to_string());
+                }
+            } else if let Some(v) = lower.strip_prefix("before:") {
+                if !v.is_empty() {
+                    clauses.push("date_iso <= ?".into());
+                    values.push(format!("{}T23:59:59Z", v));
+                }
+            } else {
+                free_terms.push(token.to_string());
+            }
+        }
+        if !free_terms.is_empty() {
+            let kw = format!("%{}%", free_terms.join(" ").to_lowercase());
+            clauses.push("(LOWER(subject) LIKE ? OR LOWER(body_text) LIKE ? OR LOWER(from_name) LIKE ?)".into());
+            values.push(kw.clone());
+            values.push(kw.clone());
+            values.push(kw);
+        }
+        if clauses.is_empty() {
+            return self.search_messages("", limit);
+        }
+        let sql = format!(
+            "SELECT id, account_id, folder_role, uid, message_id_header, thread_id,              subject, from_name, from_email, to_recipients, cc_recipients,              snippet, body_text, body_html, date_iso, is_read, is_starred,              has_attachments, attachments_json FROM messages WHERE {} ORDER BY date_iso DESC LIMIT {}",
+            clauses.join(" AND "),
+            limit.max(1)
+        );
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> = values
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(param_refs.as_slice(), map_message_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn export_folder_mbox(&self, account_id: Option<&str>, folder_role: &str) -> Result<String> {
+        let msgs = self.list_messages(account_id, folder_role, 5000)?;
+        let mut out = String::new();
+        for m in msgs {
+            out.push_str(&format!(
+                "From {} {}
+From: {} <{}>
+To: {}
+Cc: {}
+Subject: {}
+Date: {}
+
+{}
+
+",
+                if m.from_email.is_empty() { "unknown@local" } else { &m.from_email },
+                m.date_iso,
+                m.from_name,
+                m.from_email,
+                m.to_recipients,
+                m.cc_recipients,
+                m.subject,
+                m.date_iso,
+                m.body_text
+            ));
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,6 +1169,7 @@ mod tests {
                     account_id: acc.id.clone(),
                     to: vec!["peer@163.com".into()],
                     cc: vec![],
+                bcc: vec![],
                     subject: "离线待发测试".into(),
                     body_text: "网络恢复后自动重发".into(),
                     body_html: None,

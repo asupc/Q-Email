@@ -9,9 +9,12 @@ import type {
   NewAccountInput,
   NewRuleInput,
   OutboxItem,
+  ContactItem,
   ProviderPreset,
+  SaveDraftInput,
   SendMailRequest,
   SyncReport,
+  UnreadCounts,
 } from "../types/mail";
 
 function isTauriRuntime(): boolean {
@@ -461,6 +464,159 @@ export const mailApi = {
       return invoke<boolean>("start_idle_watch", { accountId });
     }
     return true;
+  },
+
+  async getUnreadCounts(accountId: string | null): Promise<UnreadCounts> {
+    if (isTauriRuntime()) {
+      return invoke<UnreadCounts>("get_unread_counts", { accountId });
+    }
+    const byAccount: Record<string, number> = {};
+    const byFolder: Record<string, number> = {};
+    let totalInbox = 0;
+    for (const m of previewMessages) {
+      if (!m.isRead) {
+        if (m.folderRole === "inbox") {
+          totalInbox += 1;
+          byAccount[m.accountId] = (byAccount[m.accountId] ?? 0) + 1;
+        }
+        if (!accountId || m.accountId === accountId) {
+          byFolder[m.folderRole] = (byFolder[m.folderRole] ?? 0) + 1;
+        }
+      }
+    }
+    return { totalInbox, byAccount, byFolder };
+  },
+
+  async markAllRead(accountId: string | null, folderRole: string): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>("mark_all_read", { accountId, folderRole });
+    }
+    let n = 0;
+    previewMessages = previewMessages.map((m) => {
+      if (!m.isRead && m.folderRole === folderRole && (!accountId || m.accountId === accountId)) {
+        n += 1;
+        return { ...m, isRead: true };
+      }
+      return m;
+    });
+    return n;
+  },
+
+  async saveDraft(input: SaveDraftInput): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>("save_draft", { input });
+    }
+    const id = input.id || `draft-${Date.now()}`;
+    const existing = previewMessages.findIndex((m) => m.id === id);
+    const msg: EmailMessage = {
+      id,
+      accountId: input.accountId,
+      folderRole: "drafts",
+      uid: Date.now(),
+      threadId: id,
+      subject: input.subject || "(草稿)",
+      fromName: "我 (草稿)",
+      fromEmail: "",
+      toRecipients: input.to,
+      ccRecipients: input.cc,
+      snippet: input.bodyText.slice(0, 120),
+      bodyText: input.bodyText,
+      bodyHtml: input.bodyHtml ?? null,
+      dateIso: new Date().toISOString(),
+      isRead: true,
+      isStarred: false,
+      hasAttachments: false,
+      attachments: [],
+    };
+    if (existing >= 0) previewMessages[existing] = msg;
+    else previewMessages = [msg, ...previewMessages];
+    return id;
+  },
+
+  async deleteDraft(draftId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("delete_draft", { draftId });
+    }
+    previewMessages = previewMessages.filter((m) => m.id !== draftId);
+  },
+
+  async listContacts(limit = 100): Promise<ContactItem[]> {
+    if (isTauriRuntime()) {
+      return invoke<ContactItem[]>("list_contacts", { limit });
+    }
+    const seen = new Set<string>();
+    const out: ContactItem[] = [];
+    for (const m of previewMessages) {
+      if (m.fromEmail && !seen.has(m.fromEmail.toLowerCase())) {
+        seen.add(m.fromEmail.toLowerCase());
+        out.push({ name: m.fromName, email: m.fromEmail });
+      }
+    }
+    return out;
+  },
+
+  async togglePin(messageId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>("toggle_pin", { messageId });
+    }
+    return true;
+  },
+
+  async listPinnedIds(): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>("list_pinned_ids");
+    }
+    return [];
+  },
+
+  async setSnooze(messageId: string, untilIso: string | null): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("set_snooze", { messageId, untilIso });
+    }
+  },
+
+  async getAppPref(key: string): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>("get_app_pref", { key });
+    }
+    return localStorage.getItem(`qemail-pref:${key}`);
+  },
+
+  async setAppPref(key: string, value: string): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("set_app_pref", { key, value });
+      return;
+    }
+    localStorage.setItem(`qemail-pref:${key}`, value);
+  },
+
+  async exportFolderMbox(accountId: string | null, folderRole: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>("export_folder_mbox", { accountId, folderRole });
+    }
+    return previewMessages
+      .filter((m) => m.folderRole === folderRole && (!accountId || m.accountId === accountId))
+      .map((m) => `From ${m.fromEmail} ${m.dateIso}
+Subject: ${m.subject}
+
+${m.bodyText}
+
+`)
+      .join("");
+  },
+
+  async fetchRemoteFolders(accountId: string): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>("fetch_remote_folders", { accountId });
+    }
+    return ["INBOX", "Sent Messages", "Drafts", "Deleted Messages", "Junk"];
+  },
+
+  async syncHeadersFast(accountId: string, limit = 100): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>("sync_headers_fast", { accountId, limit });
+    }
+    return 0;
   },
 
   async onNewMailEvent(

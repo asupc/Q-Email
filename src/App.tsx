@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   CheckCheck,
   Clock,
   FileText,
@@ -7,15 +8,20 @@ import {
   History,
   Inbox,
   Layers,
+  Lock,
   Moon,
   Paperclip,
+  PanelBottom,
+  PanelRight,
   PenSquare,
+  Pin,
   Plus,
   Radio,
   RefreshCw,
   Search,
   Send,
   Settings,
+  ShieldAlert,
   Star,
   Sun,
   Trash2,
@@ -28,10 +34,12 @@ import { RulesModal } from "./components/RulesModal";
 import { mailApi } from "./services/tauriBridge";
 import type {
   Account,
+  ComposeMode,
   EmailMessage,
   NewAccountInput,
   ProviderPreset,
   SendMailRequest,
+  UnreadCounts,
 } from "./types/mail";
 
 const FOLDERS = [
@@ -39,6 +47,7 @@ const FOLDERS = [
   { role: "starred", label: "星标邮件", icon: Star },
   { role: "sent", label: "已发送", icon: Send },
   { role: "drafts", label: "草稿箱", icon: FileText },
+  { role: "junk", label: "垃圾邮件", icon: ShieldAlert },
   { role: "trash", label: "已删除", icon: Trash2 },
 ] as const;
 
@@ -56,15 +65,17 @@ function notifyNewMail(accountLabel: string, count: number) {
 export default function App() {
   const [providers, setProviders] = useState<ProviderPreset[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
-    null
-  );
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [folderRole, setFolderRole] = useState<string>("inbox");
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [messages, setMessages] = useState<EmailMessage[]>([]);
-  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(
-    null
-  );
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
+  const [unreadCounts, setUnreadCounts] = useState<UnreadCounts>({
+    totalInbox: 0,
+    byAccount: {},
+    byFolder: {},
+  });
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -74,17 +85,50 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(
     () => localStorage.getItem("q-email-theme") === "dark"
   );
+  const [splitLayout, setSplitLayout] = useState<"right" | "bottom">(
+    () => (localStorage.getItem("q-email-layout") as "right" | "bottom") || "right"
+  );
+  const [listWidth, setListWidth] = useState<number>(330);
+  const draggingRef = useRef(false);
+  const [pollMinutes, setPollMinutes] = useState<number>(5);
+  const [locked, setLocked] = useState<boolean>(false);
+  const [savedPin, setSavedPin] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState(false);
+
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
+  const [composeMode, setComposeMode] = useState<ComposeMode>("new");
+  const [composeTarget, setComposeTarget] = useState<EmailMessage | null>(null);
   const [showRules, setShowRules] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
-  const [replyTarget, setReplyTarget] = useState<EmailMessage | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
     localStorage.setItem("q-email-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    localStorage.setItem("q-email-layout", splitLayout);
+  }, [splitLayout]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingRef.current) return;
+      const next = Math.min(540, Math.max(240, e.clientX - 248));
+      setListWidth(next);
+    };
+    const onUp = () => {
+      draggingRef.current = false;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
 
   const accountMap = useMemo(() => {
     const map = new Map<string, Account>();
@@ -93,11 +137,29 @@ export default function App() {
   }, [accounts]);
 
   const visibleMessages = useMemo(() => {
-    if (filterMode === "unread") return messages.filter((m) => !m.isRead);
-    if (filterMode === "attachments")
-      return messages.filter((m) => m.hasAttachments);
-    return messages;
-  }, [messages, filterMode]);
+    let list = messages;
+    if (filterMode === "unread") list = list.filter((m) => !m.isRead);
+    if (filterMode === "attachments") list = list.filter((m) => m.hasAttachments);
+    return [...list].sort((a, b) => {
+      const ap = pinnedIds.has(a.id) ? 1 : 0;
+      const bp = pinnedIds.has(b.id) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return b.dateIso.localeCompare(a.dateIso);
+    });
+  }, [messages, filterMode, pinnedIds]);
+
+  const refreshCountsAndPins = useCallback(async (accId: string | null) => {
+    try {
+      const [counts, pins] = await Promise.all([
+        mailApi.getUnreadCounts(accId),
+        mailApi.listPinnedIds(),
+      ]);
+      setUnreadCounts(counts);
+      setPinnedIds(new Set(pins));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const refreshOutbox = useCallback(async () => {
     try {
@@ -120,8 +182,9 @@ export default function App() {
       } else if (list.length === 0) {
         setSelectedMessageId(null);
       }
+      await refreshCountsAndPins(accId);
     },
-    [selectedMessageId]
+    [selectedMessageId, refreshCountsAndPins]
   );
 
   useEffect(() => {
@@ -133,12 +196,19 @@ export default function App() {
       void Notification.requestPermission();
     }
     (async () => {
-      const [pList, aList] = await Promise.all([
+      const [pList, aList, pinPref, pollPref] = await Promise.all([
         mailApi.listProviders(),
         mailApi.listAccounts(),
+        mailApi.getAppPref("app_lock_pin").catch(() => null),
+        mailApi.getAppPref("poll_minutes").catch(() => null),
       ]);
       setProviders(pList);
       setAccounts(aList);
+      if (pinPref) {
+        setSavedPin(pinPref);
+        setLocked(true);
+      }
+      if (pollPref) setPollMinutes(Number(pollPref) || 0);
       await loadMessages(null, "inbox", "");
       await refreshOutbox();
       for (const acc of aList) {
@@ -147,6 +217,18 @@ export default function App() {
       if (aList.length > 0) setIdleActive(true);
     })();
   }, []);
+
+  // 后台定时轮询兜底（适配不支持 IDLE 的服务器）
+  useEffect(() => {
+    if (pollMinutes <= 0 || accounts.length === 0) return;
+    const timer = setInterval(async () => {
+      for (const acc of accounts) {
+        await mailApi.syncAccount(acc.id).catch(() => {});
+      }
+      await loadMessages(selectedAccountId, folderRole, searchQuery);
+    }, pollMinutes * 60_000);
+    return () => clearInterval(timer);
+  }, [pollMinutes, accounts, selectedAccountId, folderRole, searchQuery, loadMessages]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -157,11 +239,8 @@ export default function App() {
           const rep = await mailApi.syncAccount(accountId);
           await loadMessages(selectedAccountId, folderRole, searchQuery);
           setStatusBanner("新邮件已实时同步");
-          const label =
-            accountMap.get(accountId)?.displayName ?? "您的邮箱";
-          if (rep.fetchedCount > 0) {
-            notifyNewMail(label, rep.fetchedCount);
-          }
+          const label = accountMap.get(accountId)?.displayName ?? "您的邮箱";
+          if (rep.fetchedCount > 0) notifyNewMail(label, rep.fetchedCount);
         } catch {
           setStatusBanner("实时推送同步失败，请稍后手动重试");
         }
@@ -181,7 +260,7 @@ export default function App() {
         const pct = total > 0 ? Math.min(100, Math.round((fetched / total) * 100)) : 100;
         setStatusBanner(
           done
-            ? `全部历史邮件同步完成（共 ${fetched} / ${total} 封）`
+            ? `收件箱历史同步完成（共 ${fetched} / ${total} 封），正在同步已发送...`
             : `正在分批同步历史邮件：${fetched} / ${total} (${pct}%)`
         );
         await loadMessages(selectedAccountId, folderRole, searchQuery);
@@ -214,8 +293,7 @@ export default function App() {
 
       const idx = visibleMessages.findIndex((m) => m.id === selectedMessageId);
       if (e.key.toLowerCase() === "j") {
-        const next =
-          visibleMessages[Math.min(visibleMessages.length - 1, idx + 1)];
+        const next = visibleMessages[Math.min(visibleMessages.length - 1, idx + 1)];
         if (next) setSelectedMessageId(next.id);
       } else if (e.key.toLowerCase() === "k") {
         const prev = visibleMessages[Math.max(0, idx - 1)];
@@ -231,13 +309,19 @@ export default function App() {
     [visibleMessages, selectedMessageId]
   );
 
+  const openCompose = (mode: ComposeMode, msg: EmailMessage | null = null) => {
+    setComposeMode(mode);
+    setComposeTarget(msg);
+    setShowCompose(true);
+  };
+
   const handleSync = async () => {
     const targets = selectedAccountId
       ? accounts.filter((a) => a.id === selectedAccountId)
       : accounts;
     if (targets.length === 0) return;
     setSyncing(true);
-    setStatusBanner("正在同步邮箱收件箱...");
+    setStatusBanner("正在同步收件箱、已发送及常规文件夹...");
     try {
       let total = 0;
       for (const acc of targets) {
@@ -245,11 +329,9 @@ export default function App() {
         total += rep.fetchedCount;
       }
       await loadMessages(selectedAccountId, folderRole, searchQuery);
-      setStatusBanner(`同步完成，本次拉取 ${total} 封邮件`);
+      setStatusBanner(`同步完成，本次更新 ${total} 封邮件`);
     } catch (err) {
-      setStatusBanner(
-        `同步异常：${err instanceof Error ? err.message : String(err)}`
-      );
+      setStatusBanner(`同步异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSyncing(false);
     }
@@ -261,7 +343,7 @@ export default function App() {
       : accounts;
     if (targets.length === 0) return;
     setSyncing(true);
-    setStatusBanner("正在连接服务器准备同步全部历史邮件...");
+    setStatusBanner("正在连接服务器准备全量回溯收件箱与已发送...");
     try {
       let total = 0;
       for (const acc of targets) {
@@ -271,12 +353,30 @@ export default function App() {
       await loadMessages(selectedAccountId, folderRole, searchQuery);
       setStatusBanner(`全部历史邮件同步完成，共处理 ${total} 封邮件`);
     } catch (err) {
-      setStatusBanner(
-        `历史同步异常：${err instanceof Error ? err.message : String(err)}`
-      );
+      setStatusBanner(`历史同步异常：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSyncing(false);
     }
+  };
+
+  const handleExportMbox = async () => {
+    const content = await mailApi.exportFolderMbox(selectedAccountId, folderRole);
+    const blob = new Blob([content], { type: "application/mbox" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Q-Email-${folderRole}.mbox`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatusBanner(`已导出 ${folderRole}.mbox`);
+  };
+
+  const handleMarkAllRead = async () => {
+    const n = await mailApi.markAllRead(selectedAccountId, folderRole);
+    await loadMessages(selectedAccountId, folderRole, searchQuery);
+    setStatusBanner(`已将当前文件夹 ${n} 封未读邮件全部标为已读`);
   };
 
   const handleFlushOutbox = async () => {
@@ -289,23 +389,16 @@ export default function App() {
         await loadMessages(selectedAccountId, folderRole, searchQuery);
       }
       setStatusBanner(
-        sent > 0
-          ? `离线队列重发成功：已发出 ${sent} 封邮件`
-          : "离线队列暂无可重发邮件或网络仍未恢复"
+        sent > 0 ? `离线队列重发成功：已发出 ${sent} 封邮件` : "离线队列暂无可重发邮件"
       );
     } catch (err) {
-      setStatusBanner(
-        `重发失败：${err instanceof Error ? err.message : String(err)}`
-      );
+      setStatusBanner(`重发失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setFlushingOutbox(false);
     }
   };
 
-  const handleAddAccount = async (
-    input: NewAccountInput,
-    verifyConnection: boolean
-  ) => {
+  const handleAddAccount = async (input: NewAccountInput, verifyConnection: boolean) => {
     const created = await mailApi.addAccount(input, verifyConnection);
     setAccounts((prev) => [...prev, created]);
     setSelectedAccountId(created.id);
@@ -318,23 +411,20 @@ export default function App() {
     await mailApi.deleteAccount(accountId);
     setAccounts((prev) => prev.filter((a) => a.id !== accountId));
     setMessages((prev) => prev.filter((m) => m.accountId !== accountId));
-    if (selectedAccountId === accountId) {
-      setSelectedAccountId(null);
-    }
+    if (selectedAccountId === accountId) setSelectedAccountId(null);
     setSelectedMessageId(null);
+    await refreshCountsAndPins(null);
     setStatusBanner("已移除账号及本地缓存");
   };
 
   const handleSecretUpdated = async (acc: Account) => {
-    setStatusBanner(`凭据已更新，正在重新同步 ${acc.email}...`);
+    setStatusBanner(`正在同步 ${acc.email}...`);
     try {
       const rep = await mailApi.syncAccount(acc.id);
       await loadMessages(selectedAccountId, folderRole, searchQuery);
-      setStatusBanner(`凭据更新并同步成功，拉取 ${rep.fetchedCount} 封邮件`);
+      setStatusBanner(`同步成功，更新 ${rep.fetchedCount} 封邮件`);
     } catch (err) {
-      setStatusBanner(
-        `凭据已保存，但同步异常：${err instanceof Error ? err.message : String(err)}`
-      );
+      setStatusBanner(`同步异常：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -347,9 +437,7 @@ export default function App() {
       }
     } catch (err) {
       await refreshOutbox();
-      setStatusBanner(
-        err instanceof Error ? err.message : "发送失败，已转入离线待发队列"
-      );
+      setStatusBanner(err instanceof Error ? err.message : "发送失败，已转入离线待发队列");
       throw err;
     }
   };
@@ -358,9 +446,8 @@ export default function App() {
     setSelectedMessageId(msg.id);
     if (!msg.isRead) {
       await mailApi.setMessageRead(msg.id, true);
-      setMessages((prev) =>
-        prev.map((m) => (m.id === msg.id ? { ...m, isRead: true } : m))
-      );
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: true } : m)));
+      await refreshCountsAndPins(selectedAccountId);
     }
   };
 
@@ -381,6 +468,7 @@ export default function App() {
       prev.map((m) => (checkedIds.has(m.id) ? { ...m, isRead: true } : m))
     );
     setCheckedIds(new Set());
+    await refreshCountsAndPins(selectedAccountId);
     setStatusBanner(`已批量标记 ${ids.length} 封邮件为已读`);
   };
 
@@ -391,34 +479,99 @@ export default function App() {
     setMessages((prev) => prev.filter((m) => !checkedIds.has(m.id)));
     setCheckedIds(new Set());
     setSelectedMessageId(null);
+    await refreshCountsAndPins(selectedAccountId);
     setStatusBanner(`已批量删除 ${ids.length} 封邮件`);
   };
 
   const handleToggleStar = async (msg: EmailMessage) => {
     const next = await mailApi.toggleMessageStar(msg.id);
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m))
-    );
+    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isStarred: next } : m)));
+  };
+
+  const handleTogglePin = async (msg: EmailMessage) => {
+    const next = await mailApi.togglePin(msg.id);
+    setPinnedIds((prev) => {
+      const copy = new Set(prev);
+      if (next) copy.add(msg.id);
+      else copy.delete(msg.id);
+      return copy;
+    });
+    setStatusBanner(next ? "已置顶该邮件" : "已取消置顶");
+  };
+
+  const handleSnooze = async (msg: EmailMessage, hours: number) => {
+    const until = new Date(Date.now() + hours * 3600_000).toISOString();
+    await mailApi.setSnooze(msg.id, until);
+    setStatusBanner(`已设置稍后提醒：${hours} 小时后`);
   };
 
   const handleToggleRead = async (msg: EmailMessage) => {
     const next = !msg.isRead;
     await mailApi.setMessageRead(msg.id, next);
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msg.id ? { ...m, isRead: next } : m))
-    );
+    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isRead: next } : m)));
+    await refreshCountsAndPins(selectedAccountId);
   };
 
   const handleDelete = async (msg: EmailMessage) => {
     await mailApi.deleteMessage(msg.id);
     setMessages((prev) => prev.filter((m) => m.id !== msg.id));
     setSelectedMessageId(null);
+    await refreshCountsAndPins(selectedAccountId);
   };
+
+  if (locked && savedPin) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-slate-100 p-6 dark:bg-slate-950">
+        <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h1 className="text-center text-base font-bold text-slate-900 dark:text-slate-100">
+            Q-Email 已锁定
+          </h1>
+          <p className="mt-1 text-center text-xs text-slate-500">
+            请输入本地启动锁密码以访问邮件
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pinInput === savedPin) {
+                setLocked(false);
+                setPinInput("");
+                setPinError(false);
+              } else {
+                setPinError(true);
+              }
+            }}
+            className="mt-5 space-y-3"
+          >
+            <input
+              type="password"
+              autoFocus
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              placeholder="输入解锁密码"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+            {pinError && (
+              <p className="text-xs text-rose-600">密码错误，请重试</p>
+            )}
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-blue-600 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+            >
+              解锁进入
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-[#F3F5F8] px-4 dark:border-slate-800 dark:bg-slate-950">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-xs font-bold text-white">
             Q
           </div>
@@ -434,36 +587,47 @@ export default function App() {
           )}
         </div>
 
-        <div className="relative w-full max-w-md">
+        <div className="relative mx-4 w-full max-w-md">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             id="q-email-search"
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索所有邮箱的主题、发件人或正文 (Ctrl + K)"
+            placeholder="搜索或使用 from:/subject:/has:attachment (Ctrl+K)"
             className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {outboxCount > 0 && (
             <button
               type="button"
               onClick={() => void handleFlushOutbox()}
               disabled={flushingOutbox}
-              title="点击重试发送离线队列中的邮件"
-              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
             >
               <Clock className="h-3.5 w-3.5" />
-              待发 ({outboxCount}) · 重试
+              待发 ({outboxCount})
             </button>
           )}
           <button
             type="button"
+            onClick={() => setSplitLayout((l) => (l === "right" ? "bottom" : "right"))}
+            title="切换右侧 / 底部阅读布局"
+            className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+          >
+            {splitLayout === "right" ? (
+              <PanelBottom className="h-3.5 w-3.5" />
+            ) : (
+              <PanelRight className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowRules(true)}
             title="本地自动过滤规则"
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
             <Filter className="h-3.5 w-3.5" />
             规则
@@ -472,42 +636,33 @@ export default function App() {
             type="button"
             onClick={() => setDarkMode((d) => !d)}
             title="切换深浅色主题"
-            className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
           >
-            {darkMode ? (
-              <Sun className="h-3.5 w-3.5" />
-            ) : (
-              <Moon className="h-3.5 w-3.5" />
-            )}
+            {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
           <button
             type="button"
             onClick={() => void handleSyncAllHistory()}
             disabled={syncing}
-            title="从最新到最旧分批回溯同步收件箱全部历史邮件"
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            title="分批全量回溯收件箱与已发送历史邮件"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
             <History className="h-3.5 w-3.5" />
-            全部历史
+            全量
           </button>
           <button
             type="button"
             onClick={handleSync}
             disabled={syncing}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
-            />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
             同步
           </button>
           <button
             type="button"
-            onClick={() => {
-              setReplyTarget(null);
-              setShowCompose(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            onClick={() => openCompose("new")}
+            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
           >
             <PenSquare className="h-3.5 w-3.5" />
             写邮件
@@ -516,24 +671,31 @@ export default function App() {
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* 左侧账号栏（含未读角标） */}
         <aside className="flex w-14 shrink-0 flex-col items-center gap-2.5 border-r border-slate-200 bg-[#EAEFF5] py-3 dark:border-slate-800 dark:bg-slate-950">
           <button
             type="button"
             onClick={() => setSelectedAccountId(null)}
             title="全部账号（统一收件箱）"
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
+            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
               selectedAccountId === null
                 ? "bg-blue-600 text-white shadow-sm"
                 : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300"
             }`}
           >
             <Layers className="h-4 w-4" />
+            {unreadCounts.totalInbox > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                {unreadCounts.totalInbox > 99 ? "99+" : unreadCounts.totalInbox}
+              </span>
+            )}
           </button>
 
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-800" />
 
           {accounts.map((acc) => {
             const active = selectedAccountId === acc.id;
+            const cnt = unreadCounts.byAccount[acc.id] ?? 0;
             return (
               <button
                 key={acc.id}
@@ -548,6 +710,11 @@ export default function App() {
                 style={{ backgroundColor: acc.accentColor }}
               >
                 {acc.displayName.slice(0, 1).toUpperCase()}
+                {cnt > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                    {cnt > 99 ? "99+" : cnt}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -556,8 +723,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowAccountSettings(true)}
-              title="账号管理（更新凭据 / 移除账号）"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-blue-400"
+              title="账号管理与系统设置"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-900"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -572,6 +739,7 @@ export default function App() {
           </div>
         </aside>
 
+        {/* 文件夹导航（含未读角标 + 导出 .mbox） */}
         <nav className="flex w-48 shrink-0 flex-col border-r border-slate-200 bg-[#F7F9FC] px-2.5 py-3 dark:border-slate-800 dark:bg-slate-900/70">
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="truncate text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -587,26 +755,44 @@ export default function App() {
               管理
             </button>
           </div>
+
           <div className="space-y-0.5">
             {FOLDERS.map(({ role, label, icon: Icon }) => {
               const active = folderRole === role;
+              const unread = unreadCounts.byFolder[role] ?? 0;
               return (
                 <button
                   key={role}
                   type="button"
                   onClick={() => setFolderRole(role)}
-                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition ${
+                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-xs font-medium transition ${
                     active
                       ? "bg-blue-50 font-semibold text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
                       : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800"
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
-                  <span>{label}</span>
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4" />
+                    <span>{label}</span>
+                  </span>
+                  {unread > 0 && (
+                    <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {unread}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => void handleExportMbox()}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+          >
+            <Archive className="h-3.5 w-3.5" />
+            备份当前文件夹 (.mbox)
+          </button>
 
           {statusBanner && (
             <div className="mt-auto rounded-md border border-slate-200 bg-white p-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
@@ -615,157 +801,187 @@ export default function App() {
           )}
         </nav>
 
-        <section className="flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex flex-col gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {searchQuery.trim()
-                  ? `搜索结果 (${visibleMessages.length})`
-                  : `${
-                      FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"
-                    } (${visibleMessages.length})`}
-              </span>
-              <div className="flex items-center gap-1 text-[11px]">
-                {(
-                  [
-                    ["all", "全部"],
-                    ["unread", "未读"],
-                    ["attachments", "附件"],
-                  ] as const
-                ).map(([mode, text]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setFilterMode(mode)}
-                    className={`rounded px-1.5 py-0.5 font-medium ${
-                      filterMode === mode
-                        ? "bg-blue-600 text-white"
-                        : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    {text}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {checkedIds.size > 0 && (
-              <div className="flex items-center justify-between rounded bg-blue-50 px-2 py-1 text-[11px] text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
-                <span>已选 {checkedIds.size} 封</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleBatchRead()}
-                    className="inline-flex items-center gap-0.5 font-semibold hover:underline"
-                  >
-                    <CheckCheck className="h-3 w-3" />
-                    已读
-                  </button>
+        {/* 主内容区：支持右侧 / 底部布局与拖拽调宽 */}
+        <div
+          className={`flex min-w-0 flex-1 overflow-hidden ${
+            splitLayout === "bottom" ? "flex-col" : "flex-row"
+          }`}
+        >
+          <section
+            style={splitLayout === "right" ? { width: `${listWidth}px` } : undefined}
+            className={`flex shrink-0 flex-col border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 ${
+              splitLayout === "right" ? "border-r" : "h-64 border-b"
+            }`}
+          >
+            <div className="flex flex-col gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {searchQuery.trim()
+                    ? `搜索 (${visibleMessages.length})`
+                    : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${visibleMessages.length})`}
+                </span>
+                <div className="flex items-center gap-1 text-[11px]">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["unread", "未读"],
+                      ["attachments", "附件"],
+                    ] as const
+                  ).map(([mode, text]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setFilterMode(mode)}
+                      className={`rounded px-1.5 py-0.5 font-medium ${
+                        filterMode === mode
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {text}
+                    </button>
+                  ))}
                   <button
                     type="button"
-                    onClick={() => void handleBatchDelete()}
-                    className="font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                    onClick={() => void handleMarkAllRead()}
+                    title="一键全部标为已读"
+                    className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800"
                   >
-                    删除
+                    <CheckCheck className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-            )}
-          </div>
 
-          <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80">
-            {visibleMessages.length === 0 ? (
-              <div className="px-4 py-12 text-center text-xs text-slate-400">
-                当前视图暂无邮件
-              </div>
-            ) : (
-              visibleMessages.map((msg) => {
-                const active = msg.id === selectedMessageId;
-                const acc = accountMap.get(msg.accountId);
-                return (
-                  <div
-                    key={msg.id}
-                    className={`relative flex items-start gap-2.5 px-3.5 py-3 transition ${
-                      active
-                        ? "bg-blue-50/90 dark:bg-blue-950/40"
-                        : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                    }`}
-                  >
-                    {acc && (
-                      <span
-                        className="absolute bottom-2 left-0 top-2 w-[3px] rounded-r"
-                        style={{ backgroundColor: acc.accentColor }}
-                      />
-                    )}
-                    <input
-                      type="checkbox"
-                      checked={checkedIds.has(msg.id)}
-                      onChange={() => toggleCheck(msg.id)}
-                      className="mt-1 rounded border-slate-300 text-blue-600"
-                    />
+              {checkedIds.size > 0 && (
+                <div className="flex items-center justify-between rounded bg-blue-50 px-2 py-1 text-[11px] text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
+                  <span>已选 {checkedIds.size} 封</span>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void handleSelectMessage(msg)}
-                      className="flex min-w-0 flex-1 flex-col gap-1 text-left"
+                      onClick={() => void handleBatchRead()}
+                      className="font-semibold hover:underline"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`truncate text-xs ${
-                            msg.isRead
-                              ? "font-medium text-slate-700 dark:text-slate-300"
-                              : "font-bold text-slate-950 dark:text-white"
-                          }`}
-                        >
-                          {msg.fromName}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-400">
-                          {new Date(msg.dateIso).toLocaleDateString("zh-CN", {
-                            month: "numeric",
-                            day: "numeric",
-                          })}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {!msg.isRead && (
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600" />
-                        )}
-                        <span
-                          className={`truncate text-xs ${
-                            msg.isRead
-                              ? "text-slate-600 dark:text-slate-400"
-                              : "font-semibold text-slate-900 dark:text-slate-100"
-                          }`}
-                        >
-                          {msg.subject}
-                        </span>
-                        {msg.hasAttachments && (
-                          <Paperclip className="ml-auto h-3 w-3 shrink-0 text-slate-400" />
-                        )}
-                      </div>
-                      <p className="line-clamp-2 text-[11.5px] leading-snug text-slate-500 dark:text-slate-400">
-                        {msg.snippet}
-                      </p>
+                      已读
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchDelete()}
+                      className="font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                    >
+                      删除
                     </button>
                   </div>
-                );
-              })
-            )}
-          </div>
-        </section>
+                </div>
+              )}
+            </div>
 
-        <ReadingPane
-          message={activeMessage}
-          account={
-            activeMessage ? accountMap.get(activeMessage.accountId) : undefined
-          }
-          onReply={(msg) => {
-            setReplyTarget(msg);
-            setShowCompose(true);
-          }}
-          onToggleStar={(msg) => void handleToggleStar(msg)}
-          onToggleRead={(msg) => void handleToggleRead(msg)}
-          onDelete={(msg) => void handleDelete(msg)}
-        />
+            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80">
+              {visibleMessages.length === 0 ? (
+                <div className="px-4 py-12 text-center text-xs text-slate-400">
+                  当前视图暂无邮件
+                </div>
+              ) : (
+                visibleMessages.map((msg) => {
+                  const active = msg.id === selectedMessageId;
+                  const acc = accountMap.get(msg.accountId);
+                  const pinned = pinnedIds.has(msg.id);
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`relative flex items-start gap-2.5 px-3.5 py-3 transition ${
+                        active
+                          ? "bg-blue-50/90 dark:bg-blue-950/40"
+                          : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      }`}
+                    >
+                      {acc && (
+                        <span
+                          className="absolute bottom-2 left-0 top-2 w-[3px] rounded-r"
+                          style={{ backgroundColor: acc.accentColor }}
+                        />
+                      )}
+                      <input
+                        type="checkbox"
+                        checked={checkedIds.has(msg.id)}
+                        onChange={() => toggleCheck(msg.id)}
+                        className="mt-1 rounded border-slate-300 text-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectMessage(msg)}
+                        className="flex min-w-0 flex-1 flex-col gap-1 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`flex items-center gap-1 truncate text-xs ${
+                              msg.isRead
+                                ? "font-medium text-slate-700 dark:text-slate-300"
+                                : "font-bold text-slate-950 dark:text-white"
+                            }`}
+                          >
+                            {pinned && <Pin className="h-3 w-3 shrink-0 text-blue-600" />}
+                            {msg.fromName}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                            {new Date(msg.dateIso).toLocaleDateString("zh-CN", {
+                              month: "numeric",
+                              day: "numeric",
+                            })}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {!msg.isRead && (
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600" />
+                          )}
+                          <span
+                            className={`truncate text-xs ${
+                              msg.isRead
+                                ? "text-slate-600 dark:text-slate-400"
+                                : "font-semibold text-slate-900 dark:text-slate-100"
+                            }`}
+                          >
+                            {msg.subject}
+                          </span>
+                          {msg.hasAttachments && (
+                            <Paperclip className="ml-auto h-3 w-3 shrink-0 text-slate-400" />
+                          )}
+                        </div>
+                        <p className="line-clamp-2 text-[11.5px] leading-snug text-slate-500 dark:text-slate-400">
+                          {msg.snippet}
+                        </p>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
+          {splitLayout === "right" && (
+            <div
+              onMouseDown={() => {
+                draggingRef.current = true;
+              }}
+              title="拖拽调整列表宽度"
+              className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-blue-500/40"
+            />
+          )}
+
+          <ReadingPane
+            message={activeMessage}
+            account={activeMessage ? accountMap.get(activeMessage.accountId) : undefined}
+            isPinned={activeMessage ? pinnedIds.has(activeMessage.id) : false}
+            onReply={(msg) => openCompose("reply", msg)}
+            onReplyAll={(msg) => openCompose("reply_all", msg)}
+            onForward={(msg) => openCompose("forward", msg)}
+            onEditDraft={(msg) => openCompose("draft", msg)}
+            onToggleStar={(msg) => void handleToggleStar(msg)}
+            onToggleRead={(msg) => void handleToggleRead(msg)}
+            onTogglePin={(msg) => void handleTogglePin(msg)}
+            onSnooze={(msg, h) => void handleSnooze(msg, h)}
+            onDelete={(msg) => void handleDelete(msg)}
+          />
+        </div>
       </div>
 
       {showAddAccount && providers.length > 0 && (
@@ -780,9 +996,15 @@ export default function App() {
         <ComposeModal
           accounts={accounts}
           defaultAccountId={selectedAccountId ?? accounts[0]?.id ?? ""}
-          replyTo={replyTarget}
+          mode={composeMode}
+          targetMessage={composeTarget}
           onClose={() => setShowCompose(false)}
           onSend={handleSend}
+          onDraftSaved={() => {
+            if (folderRole === "drafts") {
+              void loadMessages(selectedAccountId, folderRole, searchQuery);
+            }
+          }}
         />
       )}
 
@@ -795,6 +1017,7 @@ export default function App() {
           onAddAccount={() => setShowAddAccount(true)}
           onDeleteAccount={handleDeleteAccount}
           onSecretUpdated={handleSecretUpdated}
+          onPollIntervalChanged={setPollMinutes}
         />
       )}
     </div>
