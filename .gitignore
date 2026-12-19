@@ -9,6 +9,9 @@ target/
 *.rs.bk
 *.pdb
 
+# 本地构建 / 部署临时产物
+.runtime-data/
+
 # Environment & secrets
 .env
 .env.local

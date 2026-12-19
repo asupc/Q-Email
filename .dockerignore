@@ -1,0 +1,19 @@
+# 构建上下文只需要 Dockerfile 中显式 COPY 的内容，避免把 target/、node_modules/ 打进构建上下文
+.git
+.gitignore
+node_modules
+dist
+release-portable
+.runtime-data
+src-tauri
+docs
+deploy
+scripts
+.env
+.env.*
+server-data
+**/target
+*.log
+*.db
+*.db-wal
+*.db-shm
