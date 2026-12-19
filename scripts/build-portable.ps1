@@ -12,9 +12,12 @@
     构建前清理旧的 dist 与 release-portable 输出目录。
 .PARAMETER NoZip
     仅输出便携 .exe 与便携目录，不生成 .zip 压缩包。
+.PARAMETER Standalone
+    构建包含本地 SQLite / IMAP / SMTP 引擎的独立版（默认仅构建连接服务端的纯客户端）。
 .EXAMPLE
     .\scripts\build-portable.ps1
     .\scripts\build-portable.ps1 -CheckOnly
+    .\scripts\build-portable.ps1 -Standalone
     .\scripts\build-portable.ps1 -SkipTests -Clean
 #>
 
@@ -23,7 +26,8 @@ param(
     [switch]$CheckOnly,
     [switch]$SkipTests,
     [switch]$Clean,
-    [switch]$NoZip
+    [switch]$NoZip,
+    [switch]$Standalone
 )
 
 $ErrorActionPreference = "Stop"
@@ -245,11 +249,13 @@ try {
         Write-Ok "前端依赖" "node_modules 已就绪"
     }
 
-    if (-not $SkipTests) {
+    if ($Standalone -and (-not $SkipTests)) {
         Write-Host "  正在运行 Rust 核心库单元测试 (crates/q-email-core)..." -ForegroundColor Cyan
         & cargo test --manifest-path crates/q-email-core/Cargo.toml
         if ($LASTEXITCODE -ne 0) { throw "Rust 核心库单元测试失败 (exit $LASTEXITCODE)" }
         Write-Ok "单元测试" "crates/q-email-core 全部通过"
+    } elseif (-not $Standalone) {
+        Write-Ok "构建模式" "纯客户端模式（默认，不包含本地数据库与 IMAP/SMTP 引擎）"
     } else {
         Write-WarnItem "单元测试" "已按 -SkipTests 参数跳过"
     }
@@ -259,8 +265,13 @@ try {
     # ============================================================
     Write-Banner "步骤 3/4 · 编译前端与原生便携版 .exe"
 
-    Write-Host "  执行 Tauri 生产构建 (npx tauri build --no-bundle)..." -ForegroundColor Cyan
-    & npx tauri build --no-bundle
+    if ($Standalone) {
+        Write-Host "  执行 Tauri 独立版构建 (npx tauri build --no-bundle --features local-engine)..." -ForegroundColor Cyan
+        & npx tauri build --no-bundle -- --features local-engine
+    } else {
+        Write-Host "  执行 Tauri 纯客户端构建 (npx tauri build --no-bundle)..." -ForegroundColor Cyan
+        & npx tauri build --no-bundle
+    }
     if ($LASTEXITCODE -ne 0) { throw "Tauri 构建失败 (exit $LASTEXITCODE)" }
 
     $tauriConf = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
@@ -284,7 +295,8 @@ try {
     Write-Banner "步骤 4/4 · 生成绿色便携版产物与 SHA-256 校验"
 
     $outRoot      = Join-Path $RepoRoot "release-portable"
-    $baseName     = "$productName-v$version-portable-$archTag"
+    $modeTag      = if ($Standalone) { "standalone" } else { "client" }
+    $baseName     = "$productName-v$version-$modeTag-$archTag"
     $singleExeOut = Join-Path $outRoot "$baseName.exe"
     $portableDir  = Join-Path $outRoot $baseName
     $zipOut       = Join-Path $outRoot "$baseName.zip"
@@ -297,11 +309,12 @@ try {
     # 1) 单文件直接运行版 .exe
     Copy-Item -Path $builtExe -Destination $singleExeOut -Force
 
-    # 2) 自包含便携目录（含 portable.flag，数据保存在同目录 data\q-email.db）
+    # 2) 自包含便携目录
     Copy-Item -Path $builtExe -Destination (Join-Path $portableDir "$productName.exe") -Force
-    Set-Content -Path (Join-Path $portableDir "portable.flag") -Value "portable=true" -Encoding UTF8
-    $readmeContent = @"
-$productName v$version ($archTag) 绿色便携版使用说明
+    if ($Standalone) {
+        Set-Content -Path (Join-Path $portableDir "portable.flag") -Value "portable=true" -Encoding UTF8
+        $readmeContent = @"
+$productName v$version ($archTag) 绿色独立版使用说明
 ====================================================
 
 1. 直接双击 $productName.exe 即可启动，无需安装。
@@ -310,6 +323,19 @@ $productName v$version ($archTag) 绿色便携版使用说明
 3. 邮箱授权码与 OAuth 令牌默认由 Windows 凭据管理器加密隔离存储。
 4. 运行环境要求：Windows 10 / 11 且已安装 Microsoft Edge WebView2 Runtime（Win11 默认自带）。
 "@
+    } else {
+        $readmeContent = @"
+$productName v$version ($archTag) 纯客户端使用说明
+====================================================
+
+1. 直接双击 $productName.exe 即可启动，无需安装。
+2. 默认为纯客户端模式：所有账号、邮件、规则与附件数据均存储在 Q-Email 服务端，
+   首次启动需填写服务端地址（HTTPS/HTTP）并登录管理员账号后使用。
+3. 客户端默认开启本地离线缓存（IndexedDB），可在登录/连接弹窗中随时开关或清空；
+   断网或无法连接服务端时，可自动或手动以只读方式离线查看已缓存的邮件与附件。
+4. 运行环境要求：Windows 10 / 11 且已安装 Microsoft Edge WebView2 Runtime（Win11 默认自带）。
+"@
+    }
     Set-Content -Path (Join-Path $portableDir "使用说明.txt") -Value $readmeContent -Encoding UTF8
 
     # 3) 生成便携 ZIP 压缩包
@@ -332,8 +358,8 @@ $productName v$version ($archTag) 绿色便携版使用说明
     $elapsed   = [math]::Round(((Get-Date) - $StartTime).TotalSeconds, 1)
 
     Write-Banner "构建完成（耗时 ${elapsed}s）"
-    Write-Ok "单文件便携 EXE" "$singleExeOut (${exeSizeMB} MB)"
-    Write-Ok "绿色便携目录  " "$portableDir (内置 portable.flag)"
+    Write-Ok "单文件 EXE    " "$singleExeOut (${exeSizeMB} MB)"
+    Write-Ok "便携目录      " "$portableDir ($(if ($Standalone) { '独立版，内置 portable.flag' } else { '纯客户端模式' }))"
     if ((-not $NoZip) -and (Test-Path $zipOut)) {
         $zipSizeMB = [math]::Round((Get-Item $zipOut).Length / 1MB, 2)
         Write-Ok "便携 ZIP 包   " "$zipOut (${zipSizeMB} MB)"
