@@ -1,0 +1,24 @@
+services:
+  q-email-server:
+    # 镜像由 scripts/deploy-fnos.sh 在本机构建后 load 上 NAS，image tag 每次部署自动回填。
+    # 不要再加 build: —— 本文件是「镜像部署」的权威配置，避免远端陈旧源码重建。
+    image: "q-email-server:local"
+    container_name: q-email-server
+    restart: unless-stopped
+    # 以 NAS 宿主普通用户身份运行（PUID/PGID 由 deploy-fnos.sh 写入 .env），
+    # 使 ./data 下 SQLite 文件归该用户所有，宿主侧无需 sudo 即可在线备份。
+    user: "${QEMAIL_PUID:-1000}:${QEMAIL_PGID:-1001}"
+    env_file:
+      - .env
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      # 只监听宿主机回环，由宿主 nginx 容器反代并提供 HTTPS
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
