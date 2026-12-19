@@ -18,7 +18,7 @@ q-email-core = { path = "../crates/q-email-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
@@ -29,3 +29,10 @@ keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))'.dependencies]
 keyring = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
