@@ -177,6 +177,7 @@ interface ChatConversationPaneProps {
   onBack?: () => void;
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
+  defaultPlainMode?: boolean;
 }
 
 export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
@@ -189,6 +190,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onBack,
   onOpenVault,
   onOpenServerLogin,
+  defaultPlainMode = false,
 }) => {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
@@ -406,7 +408,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
           const prev = idx > 0 ? conversation.messages[idx - 1] : null;
           const showSubject =
             !prev || prev.subject.trim() !== msg.subject.trim();
-          const showPlain = plainTextIds.has(msg.id);
+          const showPlain = defaultPlainMode ? !plainTextIds.has(msg.id) : plainTextIds.has(msg.id);
           const cleanHtml = msg.bodyHtml
             ? DOMPurify.sanitize(msg.bodyHtml, {
                 USE_PROFILES: { html: true },

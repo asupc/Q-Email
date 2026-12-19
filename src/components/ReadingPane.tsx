@@ -44,6 +44,9 @@ interface ReadingPaneProps {
   onBack?: () => void;
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
+  defaultRemoteImages?: boolean;
+  fontSize?: "sm" | "md" | "lg";
+  snoozeHours?: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -95,8 +98,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onBack,
   onOpenVault,
   onOpenServerLogin,
+  defaultRemoteImages = false,
+  fontSize = "md",
+  snoozeHours = 2,
 }) => {
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [allowRemoteImages, setAllowRemoteImages] = useState(defaultRemoteImages);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [vaultSavingName, setVaultSavingName] = useState<string | null>(null);
@@ -111,7 +117,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    setAllowRemoteImages(false);
+    setAllowRemoteImages(defaultRemoteImages);
     setExpandedHistory({});
     setPreviewFile(null);
     setSavedNotice(null);
@@ -124,7 +130,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     void mailApi.listThreadMessages(message.threadId).then((list) => {
       setThreadMessages(list.filter((item) => item.id !== message.id));
     });
-  }, [message?.id, message?.threadId]);
+  }, [message?.id, message?.threadId, defaultRemoteImages]);
 
   const sanitizedHtml = useMemo(() => {
     if (!message?.bodyHtml) return null;
@@ -332,9 +338,9 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           {onSnooze && (
             <button
               type="button"
-              onClick={() => onSnooze(message, 2)}
+              onClick={() => onSnooze(message, snoozeHours)}
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              title="稍后提醒（2 小时后）"
+              title={`稍后提醒（${snoozeHours} 小时后）`}
             >
               <Clock className="h-3.5 w-3.5" />
             </button>
@@ -581,14 +587,22 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           </div>
         )}
 
-        <div className="mt-6 text-[14.5px] leading-relaxed text-slate-800 dark:text-slate-200">
+        <div
+          className={`mt-6 leading-relaxed text-slate-800 dark:text-slate-200 ${
+            fontSize === "sm"
+              ? "text-[13px]"
+              : fontSize === "lg"
+                ? "text-[16px]"
+                : "text-[14.5px]"
+          }`}
+        >
           {sanitizedHtml ? (
             <div
               className="prose prose-sm max-w-none break-words dark:prose-invert"
               dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
             />
           ) : (
-            <pre className="whitespace-pre-wrap font-sans text-[14.5px] leading-relaxed text-slate-800 dark:text-slate-200">
+            <pre className="whitespace-pre-wrap font-sans leading-relaxed text-slate-800 dark:text-slate-200">
               {message.bodyText}
             </pre>
           )}

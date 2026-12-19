@@ -33,7 +33,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { AccountSettingsModal } from "./components/AccountSettingsModal";
+import { AccountSettingsModal, type AppSettingsSnapshot, type ReadingFontSize } from "./components/AccountSettingsModal";
 import { AddAccountModal } from "./components/AddAccountModal";
 import {
   ChatConversationPane,
@@ -77,6 +77,7 @@ type FilterMode = "all" | "unread" | "attachments";
 
 function notifyNewMail(accountLabel: string, count: number) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
+  if (localStorage.getItem("q-email-desktop-notify") === "0") return;
   if (Notification.permission === "granted") {
     new Notification("Q-Email 收到新邮件", {
       body: `${accountLabel} 同步到 ${count} 封新邮件`,
@@ -114,6 +115,21 @@ export default function App() {
   const [selectedPeerEmail, setSelectedPeerEmail] = useState<string | null>(null);
   const [splitLayout, setSplitLayout] = useState<"right" | "bottom">(
     () => (localStorage.getItem("q-email-layout") as "right" | "bottom") || "right"
+  );
+  const [autoRemoteImages, setAutoRemoteImages] = useState<boolean>(
+    () => localStorage.getItem("q-email-auto-remote-images") === "1"
+  );
+  const [chatDefaultPlain, setChatDefaultPlain] = useState<boolean>(
+    () => localStorage.getItem("q-email-chat-default-plain") === "1"
+  );
+  const [readingFontSize, setReadingFontSize] = useState<ReadingFontSize>(
+    () => (localStorage.getItem("q-email-font-size") as ReadingFontSize) || "md"
+  );
+  const [desktopNotify, setDesktopNotify] = useState<boolean>(
+    () => localStorage.getItem("q-email-desktop-notify") !== "0"
+  );
+  const [snoozeHours, setSnoozeHours] = useState<number>(
+    () => Number(localStorage.getItem("q-email-snooze-hours")) || 2
   );
   const [listWidth, setListWidth] = useState<number>(330);
   const draggingRef = useRef(false);
@@ -161,6 +177,32 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("q-email-view-mode", viewMode);
   }, [viewMode]);
+
+  const handleUpdateSettings = (patch: Partial<AppSettingsSnapshot>) => {
+    if (patch.darkMode !== undefined) setDarkMode(patch.darkMode);
+    if (patch.viewMode !== undefined) setViewMode(patch.viewMode);
+    if (patch.splitLayout !== undefined) setSplitLayout(patch.splitLayout);
+    if (patch.autoRemoteImages !== undefined) {
+      setAutoRemoteImages(patch.autoRemoteImages);
+      localStorage.setItem("q-email-auto-remote-images", patch.autoRemoteImages ? "1" : "0");
+    }
+    if (patch.chatDefaultPlain !== undefined) {
+      setChatDefaultPlain(patch.chatDefaultPlain);
+      localStorage.setItem("q-email-chat-default-plain", patch.chatDefaultPlain ? "1" : "0");
+    }
+    if (patch.readingFontSize !== undefined) {
+      setReadingFontSize(patch.readingFontSize);
+      localStorage.setItem("q-email-font-size", patch.readingFontSize);
+    }
+    if (patch.desktopNotify !== undefined) {
+      setDesktopNotify(patch.desktopNotify);
+      localStorage.setItem("q-email-desktop-notify", patch.desktopNotify ? "1" : "0");
+    }
+    if (patch.snoozeHours !== undefined) {
+      setSnoozeHours(patch.snoozeHours);
+      localStorage.setItem("q-email-snooze-hours", String(patch.snoozeHours));
+    }
+  };
 
   useEffect(() => {
     const onExpired = () => {
@@ -1400,6 +1442,7 @@ export default function App() {
                 onOpenFullCompose={(msg) => openCompose("reply", msg)}
                 onMarkConversationRead={handleMarkConversationRead}
                 onToggleStar={(msg) => void handleToggleStar(msg)}
+                defaultPlainMode={chatDefaultPlain}
                 onBack={() => setMobilePane("list")}
                 onOpenVault={() => setShowServerAttachments(true)}
                 onOpenServerLogin={() => setShowServerLogin(true)}
@@ -1418,6 +1461,9 @@ export default function App() {
                 onTogglePin={(msg) => void handleTogglePin(msg)}
                 onSnooze={(msg, h) => void handleSnooze(msg, h)}
                 onDelete={(msg) => void handleDelete(msg)}
+                defaultRemoteImages={autoRemoteImages}
+                fontSize={readingFontSize}
+                snoozeHours={snoozeHours}
                 onBack={() => setMobilePane("list")}
                 onOpenVault={() => setShowServerAttachments(true)}
                 onOpenServerLogin={() => setShowServerLogin(true)}
@@ -1570,6 +1616,23 @@ export default function App() {
       {showAccountSettings && (
         <AccountSettingsModal
           accounts={accounts}
+          settings={{
+            darkMode,
+            viewMode,
+            splitLayout,
+            autoRemoteImages,
+            chatDefaultPlain,
+            readingFontSize,
+            desktopNotify,
+            snoozeHours,
+          }}
+          onUpdateSettings={handleUpdateSettings}
+          onLockNow={() => {
+            if (savedPin) setLocked(true);
+          }}
+          onOpenRules={() => setShowRules(true)}
+          onOpenServerLogin={() => setShowServerLogin(true)}
+          onOpenVault={() => setShowServerAttachments(true)}
           onClose={() => setShowAccountSettings(false)}
           onAddAccount={() => setShowAddAccount(true)}
           onDeleteAccount={handleDeleteAccount}
