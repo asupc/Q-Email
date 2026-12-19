@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
   Settings2,
   ShieldCheck,
@@ -19,6 +20,7 @@ interface AccountSettingsModalProps {
   onAddAccount: () => void;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onSecretUpdated: (account: Account) => Promise<void>;
+  onAccountUpdated?: (account: Account) => void;
   onPollIntervalChanged?: (minutes: number) => void;
 }
 
@@ -34,9 +36,14 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   onAddAccount,
   onDeleteAccount,
   onSecretUpdated,
+  onAccountUpdated,
   onPollIntervalChanged,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [profileEditingId, setProfileEditingId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [profileEmail, setProfileEmail] = useState("");
+  const [profileColor, setProfileColor] = useState("#1D4ED8");
   const [sigEditingId, setSigEditingId] = useState<string | null>(null);
   const [sigText, setSigText] = useState("");
   const [secretInput, setSecretInput] = useState("");
@@ -59,6 +66,57 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
       setAppLockEnabled(Boolean(v));
     });
   }, []);
+
+  const ACCENT_PRESETS = ["#1D4ED8", "#0F766E", "#D97706", "#DC2626", "#7C3AED", "#0284C7"];
+
+  const handleOpenProfile = (acc: Account) => {
+    if (profileEditingId === acc.id) {
+      setProfileEditingId(null);
+      return;
+    }
+    setProfileName(acc.displayName);
+    setProfileEmail(acc.email);
+    setProfileColor(acc.accentColor || "#1D4ED8");
+    setProfileEditingId(acc.id);
+    setEditingId(null);
+    setSigEditingId(null);
+    setConfirmDeleteId(null);
+    setFeedback(null);
+  };
+
+  const handleSaveProfile = async (acc: Account) => {
+    setFeedback(null);
+    if (!profileName.trim()) {
+      setFeedback({ type: "err", text: "发件人名称不能为空" });
+      return;
+    }
+    if (!profileEmail.trim() || !profileEmail.includes("@")) {
+      setFeedback({ type: "err", text: "请输入有效的发件人邮箱地址" });
+      return;
+    }
+    setBusyId(acc.id);
+    try {
+      const updated = await mailApi.updateAccountProfile(
+        acc.id,
+        profileName.trim(),
+        profileEmail.trim(),
+        profileColor
+      );
+      onAccountUpdated?.(updated);
+      setProfileEditingId(null);
+      setFeedback({
+        type: "ok",
+        text: `已更新发件人信息：${updated.displayName} <${updated.email}>`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleSaveSecret = async (acc: Account) => {
     setFeedback(null);
@@ -95,6 +153,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     setSigText(existing);
     setSigEditingId(acc.id);
     setEditingId(null);
+    setProfileEditingId(null);
     setConfirmDeleteId(null);
   };
 
@@ -204,6 +263,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
 
           {accounts.map((acc) => {
             const isEditing = editingId === acc.id;
+            const isProfile = profileEditingId === acc.id;
             const isSig = sigEditingId === acc.id;
             const isConfirmDelete = confirmDeleteId === acc.id;
             const isBusy = busyId === acc.id;
@@ -239,6 +299,20 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                     <button
                       type="button"
                       disabled={isBusy}
+                      onClick={() => handleOpenProfile(acc)}
+                      title="修改发件人名称、邮箱与标识色"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium disabled:opacity-50 ${
+                        isProfile
+                          ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      }`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      发件人
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
                       onClick={() => void handleFastHeaders(acc)}
                       title="仅同步邮件头（跳过大附件，更快）"
                       className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
@@ -259,6 +333,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                       disabled={isBusy}
                       onClick={() => {
                         setEditingId(isEditing ? null : acc.id);
+                        setProfileEditingId(null);
                         setSigEditingId(null);
                         setSecretInput("");
                         setConfirmDeleteId(null);
@@ -284,6 +359,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                         onClick={() => {
                           setConfirmDeleteId(acc.id);
                           setEditingId(null);
+                          setProfileEditingId(null);
                           setSigEditingId(null);
                         }}
                         className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900/60 dark:bg-slate-900 dark:text-rose-400"
@@ -294,6 +370,73 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                     )}
                   </div>
                 </div>
+
+                {isProfile && (
+                  <div className="mt-3 space-y-2.5 border-t border-slate-200 pt-3 dark:border-slate-700">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          发件人名称（收件人看到的昵称）
+                        </label>
+                        <input
+                          type="text"
+                          value={profileName}
+                          onChange={(e) => setProfileName(e.target.value)}
+                          placeholder="例如：黄茂秋 / Kyber"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          发件人邮箱地址
+                        </label>
+                        <input
+                          type="email"
+                          value={profileEmail}
+                          onChange={(e) => setProfileEmail(e.target.value)}
+                          placeholder="name@company.com"
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          标识色：
+                        </span>
+                        {ACCENT_PRESETS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setProfileColor(c)}
+                            className={`h-5 w-5 rounded-full transition ${
+                              profileColor === c ? "ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-slate-900" : ""
+                            }`}
+                            style={{ backgroundColor: c }}
+                            title={c}
+                          />
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setProfileEditingId(null)}
+                          className="rounded border border-slate-200 px-3 py-1 text-xs dark:border-slate-700"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSaveProfile(acc)}
+                          className="rounded bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {isBusy ? "保存中..." : "保存发件人"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {isSig && (
                   <div className="mt-3 space-y-2 border-t border-slate-200 pt-3 dark:border-slate-700">

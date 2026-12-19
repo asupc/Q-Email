@@ -271,6 +271,55 @@ impl MailDatabase {
         Ok(())
     }
 
+    pub fn update_account_profile(
+        &self,
+        account_id: &str,
+        display_name: &str,
+        email: Option<&str>,
+        accent_color: Option<&str>,
+    ) -> Result<Account> {
+        let trimmed_name = display_name.trim();
+        if trimmed_name.is_empty() {
+            return Err(MailError::InvalidInput("发件人名称不能为空".into()));
+        }
+        let next_email = match email.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(addr) => {
+                if !addr.contains('@') {
+                    return Err(MailError::InvalidInput("发件人邮箱格式无效".into()));
+                }
+                Some(addr.to_string())
+            }
+            None => None,
+        };
+        let next_color = accent_color
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let current = conn
+                .query_row(
+                    "SELECT email, accent_color FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| MailError::NotFound("账号不存在".into()))?;
+
+            let final_email = next_email.unwrap_or(current.0);
+            let final_color = next_color.unwrap_or(current.1);
+
+            conn.execute(
+                "UPDATE accounts SET display_name = ?1, email = ?2, accent_color = ?3 WHERE id = ?4",
+                params![trimmed_name, final_email, final_color, account_id],
+            )?;
+        }
+
+        self.get_account(account_id)?
+            .ok_or_else(|| MailError::NotFound("账号不存在".into()))
+    }
+
     pub fn update_last_synced(&self, account_id: &str, iso: &str) -> Result<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
@@ -1402,6 +1451,12 @@ mod tests {
                 accent_color: "#1D4ED8".into(),
             })
             .expect("insert account");
+
+        let renamed = db
+            .update_account_profile(&acc.id, "黄茂秋", Some("tester@qq.com"), Some("#0F766E"))
+            .expect("update account profile");
+        assert_eq!(renamed.display_name, "黄茂秋");
+        assert_eq!(renamed.accent_color, "#0F766E");
 
         let msg = EmailMessage {
             id: Uuid::new_v4().to_string(),

@@ -1574,6 +1574,10 @@ export default function App() {
           onAddAccount={() => setShowAddAccount(true)}
           onDeleteAccount={handleDeleteAccount}
           onSecretUpdated={handleSecretUpdated}
+          onAccountUpdated={(updated) => {
+            setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+            setStatusBanner(`已更新发件人信息：${updated.displayName} <${updated.email}>`);
+          }}
           onPollIntervalChanged={setPollMinutes}
         />
       )}

@@ -882,9 +882,20 @@ pub async fn send_smtp_email(
         return Err(MailError::InvalidInput("收件人不能为空".into()));
     }
 
-    let from_addr = format!("{} <{}>", account.display_name, account.email)
+    let from_email: lettre::Address = account
+        .email
+        .trim()
         .parse()
-        .map_err(|e| MailError::InvalidInput(format!("发件人格式无效: {}", e)))?;
+        .map_err(|e| MailError::InvalidInput(format!("发件人邮箱格式无效: {}", e)))?;
+    let sender_name = account.display_name.trim();
+    let from_addr = lettre::message::Mailbox::new(
+        if sender_name.is_empty() {
+            None
+        } else {
+            Some(sender_name.to_string())
+        },
+        from_email,
+    );
 
     let mut builder = Message::builder().from(from_addr).subject(&req.subject);
     for recipient in &req.to {

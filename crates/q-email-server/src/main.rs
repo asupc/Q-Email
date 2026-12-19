@@ -493,6 +493,31 @@ struct UpdateSecretPayload {
     verify_connection: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAccountProfileBody {
+    display_name: String,
+    email: Option<String>,
+    accent_color: Option<String>,
+}
+
+async fn api_update_account_profile(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateAccountProfileBody>,
+) -> ApiResult<Account> {
+    let updated = state
+        .db
+        .update_account_profile(
+            &id,
+            &body.display_name,
+            body.email.as_deref(),
+            body.accent_color.as_deref(),
+        )
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(updated))
+}
+
 async fn api_update_account_secret(
     State(state): State<Arc<ServerState>>,
     Path(account_id): Path<String>,
@@ -1494,6 +1519,7 @@ async fn main() {
         .route("/accounts", get(api_list_accounts).post(api_add_account))
         .route("/accounts/:id", delete(api_delete_account))
         .route("/accounts/:id/secret", put(api_update_account_secret))
+        .route("/accounts/:id/profile", put(api_update_account_profile))
         .route("/accounts/:id/folders", get(api_list_folders))
         .route("/accounts/:id/sync", post(api_sync_account))
         .route("/accounts/:id/sync-all", post(api_sync_all_history))

@@ -348,6 +348,18 @@ export const remoteMailApi = {
       { isWrite: true }
     );
   },
+  updateAccountProfile: async (
+    accountId: string,
+    displayName: string,
+    email?: string,
+    accentColor?: string
+  ): Promise<Account> => {
+    return apiFetch<Account>(`/accounts/${encodeURIComponent(accountId)}/profile`, {
+      method: "PUT",
+      body: JSON.stringify({ displayName, email, accentColor }),
+    });
+  },
+
   updateAccountSecret: async (
     accountId: string,
     secret: string,

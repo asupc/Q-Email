@@ -183,6 +183,25 @@ fn delete_account(state: State<'_, AppState>, account_id: String) -> Result<(), 
 }
 
 #[tauri::command]
+fn update_account_profile(
+    state: State<'_, AppState>,
+    account_id: String,
+    display_name: String,
+    email: Option<String>,
+    accent_color: Option<String>,
+) -> Result<Account, String> {
+    state
+        .db
+        .update_account_profile(
+            &account_id,
+            &display_name,
+            email.as_deref(),
+            accent_color.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn update_account_secret(
     state: State<'_, AppState>,
     account_id: String,
@@ -1120,6 +1139,7 @@ pub fn run() {
             add_account,
             delete_account,
             update_account_secret,
+            update_account_profile,
             list_folders,
             list_messages,
             list_thread_messages,

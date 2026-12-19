@@ -200,6 +200,32 @@ const localMailApi = {
     previewMessages = previewMessages.filter((m) => m.accountId !== accountId);
   },
 
+  async updateAccountProfile(
+    accountId: string,
+    displayName: string,
+    email?: string,
+    accentColor?: string
+  ): Promise<Account> {
+    if (isTauriRuntime()) {
+      return invoke<Account>("update_account_profile", {
+        accountId,
+        displayName,
+        email: email ?? null,
+        accentColor: accentColor ?? null,
+      });
+    }
+    const idx = previewAccounts.findIndex((a) => a.id === accountId);
+    if (idx < 0) throw new Error("账号不存在");
+    const updated: Account = {
+      ...previewAccounts[idx],
+      displayName: displayName.trim(),
+      email: email?.trim() || previewAccounts[idx].email,
+      accentColor: accentColor?.trim() || previewAccounts[idx].accentColor,
+    };
+    previewAccounts[idx] = updated;
+    return updated;
+  },
+
   async updateAccountSecret(
     accountId: string,
     secret: string,
