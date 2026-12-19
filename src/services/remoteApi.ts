@@ -14,10 +14,65 @@ import type {
   SyncReport,
   UnreadCounts,
 } from "../types/mail";
+import {
+  cacheComputeUnreadCounts,
+  cacheGetAttachment,
+  cacheGetKv,
+  cacheListMessages,
+  cacheListThreadMessages,
+  cacheMessages,
+  cachePatchMessage,
+  cachePutAttachment,
+  cachePutKv,
+  cacheRemoveMessage,
+  cacheSearchMessages,
+} from "./offlineCache";
 
 const KEY_SERVER_URL = "q-email-server-url";
 const KEY_TOKEN = "q-email-auth-token";
 const KEY_USER = "q-email-auth-user";
+
+let offlineState = false;
+let offlineReadOnlyMode = false;
+
+export class OfflineNetworkError extends Error {
+  constructor(message = "无法连接到服务端，当前处于离线模式") {
+    super(message);
+    this.name = "OfflineNetworkError";
+  }
+}
+
+export function isOfflineMode(): boolean {
+  return offlineState || offlineReadOnlyMode;
+}
+
+export function isOfflineReadOnlyMode(): boolean {
+  return offlineReadOnlyMode;
+}
+
+export function setOfflineReadOnlyMode(enabled: boolean): void {
+  offlineReadOnlyMode = enabled;
+  if (enabled) {
+    setOfflineState(true);
+  }
+  window.dispatchEvent(new CustomEvent("q-email:offline-changed"));
+}
+
+function setOfflineState(next: boolean): void {
+  if (offlineState === next) return;
+  offlineState = next;
+  window.dispatchEvent(new CustomEvent("q-email:offline-changed"));
+}
+
+export function getActiveCacheServerUrl(): string {
+  return getRemoteSession()?.serverUrl || getSavedServerUrl();
+}
+
+function requireOnlineWrite(): void {
+  if (offlineReadOnlyMode) {
+    throw new Error("当前处于离线缓存查看模式，请先连接服务端后再执行此操作");
+  }
+}
 
 export interface RemoteSessionInfo {
   serverUrl: string;
@@ -51,18 +106,35 @@ export function getRemoteSession(): RemoteSessionInfo | null {
 }
 
 export function isRemoteModeActive(): boolean {
-  return Boolean(getRemoteSession());
+  return Boolean(getRemoteSession()) || offlineReadOnlyMode;
 }
 
 export function saveRemoteSession(serverUrl: string, token: string, username: string) {
   localStorage.setItem(KEY_SERVER_URL, serverUrl.trim().replace(/\/+$/, ""));
   localStorage.setItem(KEY_TOKEN, token);
   localStorage.setItem(KEY_USER, username);
+  offlineReadOnlyMode = false;
+  setOfflineState(false);
 }
 
 export function clearRemoteSession() {
   localStorage.removeItem(KEY_TOKEN);
   localStorage.removeItem(KEY_USER);
+}
+
+export function disconnectWs() {
+  if (wsReconnectTimer !== null) {
+    window.clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (wsInstance) {
+    try {
+      wsInstance.close();
+    } catch {
+      // ignore
+    }
+    wsInstance = null;
+  }
 }
 
 export async function probeServerHealth(serverUrl: string): Promise<{
@@ -100,21 +172,53 @@ export async function loginRemoteServer(
   return { serverUrl: base, token: data.token, username: data.username };
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  options?: { isWrite?: boolean; timeoutMs?: number }
+): Promise<T> {
+  if (options?.isWrite) {
+    requireOnlineWrite();
+  }
+  if (offlineReadOnlyMode) {
+    throw new OfflineNetworkError("当前处于离线缓存查看模式");
+  }
   const sess = getRemoteSession();
   if (!sess) {
-    throw new Error("未登录远程服务器，请先登录");
+    throw new Error("未连接服务端，请先登录");
   }
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${sess.token}`);
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(`${sess.serverUrl}/api/v1${path}`, {
-    ...init,
-    headers,
-  });
+  const controller = new AbortController();
+  const timeoutMs = options?.timeoutMs ?? 15000;
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${sess.serverUrl}/api/v1${path}`, {
+      ...init,
+      headers,
+      signal: init?.signal ?? controller.signal,
+    });
+  } catch (err) {
+    setOfflineState(true);
+    const msg =
+      err instanceof DOMException && err.name === "AbortError"
+        ? "连接服务端超时，已切换至离线缓存模式"
+        : "无法连接到服务端，已切换至离线缓存模式";
+    throw new OfflineNetworkError(msg);
+  } finally {
+    window.clearTimeout(timer);
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    setOfflineState(true);
+    throw new OfflineNetworkError(`服务端暂不可用 (${res.status})，已切换至离线缓存模式`);
+  }
+  setOfflineState(false);
   if (res.status === 401) {
+    disconnectWs();
     clearRemoteSession();
     window.dispatchEvent(new CustomEvent("q-email:auth-expired"));
     throw new Error("登录会话已过期，请重新登录");
@@ -126,6 +230,32 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+async function readWithCache<T>(
+  fetcher: () => Promise<T>,
+  onSuccess: (serverUrl: string, data: T) => Promise<void> | void,
+  onOffline: (serverUrl: string) => Promise<T | undefined>
+): Promise<T> {
+  const serverUrl = getActiveCacheServerUrl();
+  if (offlineReadOnlyMode) {
+    const cached = await onOffline(serverUrl);
+    if (cached !== undefined) return cached;
+    throw new OfflineNetworkError("离线缓存中暂无此数据，请连接服务端后重试");
+  }
+  try {
+    const data = await fetcher();
+    if (serverUrl) {
+      void Promise.resolve(onSuccess(serverUrl, data)).catch(() => {});
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof OfflineNetworkError && serverUrl) {
+      const cached = await onOffline(serverUrl);
+      if (cached !== undefined) return cached;
+    }
+    throw err;
+  }
+}
+
 // 单例 WebSocket 订阅分发器
 type WsHandler = (payload: unknown) => void;
 const wsListeners = new Map<string, Set<WsHandler>>();
@@ -134,7 +264,7 @@ let wsReconnectTimer: number | null = null;
 
 function ensureWsConnected() {
   const sess = getRemoteSession();
-  if (!sess) return;
+  if (!sess || offlineReadOnlyMode) return;
   if (
     wsInstance &&
     (wsInstance.readyState === WebSocket.OPEN ||
@@ -186,21 +316,37 @@ function subscribeWs(eventName: string, handler: WsHandler): () => void {
 }
 
 export const remoteMailApi = {
-  listProviders: () => apiFetch<ProviderPreset[]>("/providers"),
+  listProviders: () =>
+    readWithCache(
+      () => apiFetch<ProviderPreset[]>("/providers"),
+      (server, data) => cachePutKv(server, "providers", data),
+      async (server) => (await cacheGetKv<ProviderPreset[]>(server, "providers")) ?? []
+    ),
   detectProvider: (email: string) =>
     apiFetch<ProviderPreset | null>(
       `/providers/detect?email=${encodeURIComponent(email)}`
     ),
-  listAccounts: () => apiFetch<Account[]>("/accounts"),
+  listAccounts: () =>
+    readWithCache(
+      () => apiFetch<Account[]>("/accounts"),
+      (server, data) => cachePutKv(server, "accounts", data),
+      async (server) => (await cacheGetKv<Account[]>(server, "accounts")) ?? []
+    ),
   addAccount: (input: NewAccountInput, verifyConnection = true) =>
-    apiFetch<Account>("/accounts", {
-      method: "POST",
-      body: JSON.stringify({ input, verifyConnection }),
-    }),
+    apiFetch<Account>(
+      "/accounts",
+      {
+        method: "POST",
+        body: JSON.stringify({ input, verifyConnection }),
+      },
+      { isWrite: true, timeoutMs: 30000 }
+    ),
   deleteAccount: async (accountId: string) => {
-    await apiFetch<boolean>(`/accounts/${encodeURIComponent(accountId)}`, {
-      method: "DELETE",
-    });
+    await apiFetch<boolean>(
+      `/accounts/${encodeURIComponent(accountId)}`,
+      { method: "DELETE" },
+      { isWrite: true }
+    );
   },
   updateAccountSecret: async (
     accountId: string,
@@ -212,25 +358,69 @@ export const remoteMailApi = {
       {
         method: "PUT",
         body: JSON.stringify({ secret, verifyConnection }),
-      }
+      },
+      { isWrite: true, timeoutMs: 30000 }
     );
   },
   listFolders: (accountId: string) =>
-    apiFetch<Array<{ id: string; accountId: string; name: string; remoteName: string; role: string }>>(`/accounts/${encodeURIComponent(accountId)}/folders`),
+    readWithCache(
+      () =>
+        apiFetch<
+          Array<{
+            id: string;
+            accountId: string;
+            name: string;
+            remoteName: string;
+            role: string;
+          }>
+        >(`/accounts/${encodeURIComponent(accountId)}/folders`),
+      (server, data) => cachePutKv(server, `folders:${accountId}`, data),
+      async (server) =>
+        (await cacheGetKv<
+          Array<{
+            id: string;
+            accountId: string;
+            name: string;
+            remoteName: string;
+            role: string;
+          }>
+        >(server, `folders:${accountId}`)) ?? []
+    ),
   listMessages: (accountId: string | null, folderRole: string) => {
     const qs = new URLSearchParams({ folderRole, limit: "500" });
     if (accountId) qs.set("accountId", accountId);
-    return apiFetch<EmailMessage[]>(`/messages?${qs.toString()}`);
+    return readWithCache(
+      () => apiFetch<EmailMessage[]>(`/messages?${qs.toString()}`),
+      (server, data) => cacheMessages(server, data),
+      (server) => cacheListMessages(server, accountId, folderRole)
+    );
   },
   listThreadMessages: (threadId: string) =>
-    apiFetch<EmailMessage[]>(`/threads/${encodeURIComponent(threadId)}`),
+    readWithCache(
+      () =>
+        apiFetch<EmailMessage[]>(`/threads/${encodeURIComponent(threadId)}`),
+      (server, data) => cacheMessages(server, data),
+      (server) => cacheListThreadMessages(server, threadId)
+    ),
   searchMessages: (query: string) =>
-    apiFetch<EmailMessage[]>(
-      `/messages/search?q=${encodeURIComponent(query)}&limit=150`
+    readWithCache(
+      () =>
+        apiFetch<EmailMessage[]>(
+          `/messages/search?q=${encodeURIComponent(query)}&limit=150`
+        ),
+      (server, data) => cacheMessages(server, data),
+      (server) => cacheSearchMessages(server, query)
     ),
   getAttachmentBlob: (messageId: string, filename: string) =>
-    apiFetch<AttachmentBlob>(
-      `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(filename)}`
+    readWithCache(
+      () =>
+        apiFetch<AttachmentBlob>(
+          `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(filename)}`,
+          undefined,
+          { timeoutMs: 60000 }
+        ),
+      (server, data) => cachePutAttachment(server, messageId, filename, data),
+      (server) => cacheGetAttachment(server, messageId, filename)
     ),
   getAttachmentDownloadUrl: (messageId: string, filename: string): string => {
     const sess = getRemoteSession();
@@ -240,104 +430,203 @@ export const remoteMailApi = {
   syncAccount: (accountId: string, limit = 50) =>
     apiFetch<SyncReport>(
       `/accounts/${encodeURIComponent(accountId)}/sync?limit=${limit}`,
-      { method: "POST" }
+      { method: "POST" },
+      { isWrite: true, timeoutMs: 120000 }
     ),
   syncAllHistory: (accountId: string, batchSize = 50) =>
     apiFetch<SyncReport>(
       `/accounts/${encodeURIComponent(accountId)}/sync-all?batchSize=${batchSize}`,
-      { method: "POST" }
+      { method: "POST" },
+      { isWrite: true, timeoutMs: 300000 }
     ),
   sendEmail: (req: SendMailRequest) =>
-    apiFetch<EmailMessage>("/send", {
-      method: "POST",
-      body: JSON.stringify(req),
-    }),
-  listOutbox: () => apiFetch<OutboxItem[]>("/outbox"),
-  flushOutbox: () => apiFetch<number>("/outbox/flush", { method: "POST" }),
+    apiFetch<EmailMessage>(
+      "/send",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+      { isWrite: true, timeoutMs: 60000 }
+    ),
+  listOutbox: () =>
+    readWithCache(
+      () => apiFetch<OutboxItem[]>("/outbox"),
+      (server, data) => cachePutKv(server, "outbox", data),
+      async (server) => (await cacheGetKv<OutboxItem[]>(server, "outbox")) ?? []
+    ),
+  flushOutbox: () =>
+    apiFetch<number>("/outbox/flush", { method: "POST" }, { isWrite: true, timeoutMs: 60000 }),
   setMessageRead: async (messageId: string, isRead: boolean) => {
     await apiFetch<boolean>(
       `/messages/${encodeURIComponent(messageId)}/read`,
-      { method: "POST", body: JSON.stringify({ isRead }) }
+      { method: "POST", body: JSON.stringify({ isRead }) },
+      { isWrite: true }
     );
+    const server = getActiveCacheServerUrl();
+    if (server) void cachePatchMessage(server, messageId, { isRead });
   },
-  batchSetRead: (messageIds: string[], isRead: boolean) =>
-    apiFetch<number>("/messages/batch-read", {
-      method: "POST",
-      body: JSON.stringify({ messageIds, isRead }),
-    }),
-  toggleStar: (messageId: string) =>
-    apiFetch<boolean>(`/messages/${encodeURIComponent(messageId)}/star`, {
-      method: "POST",
-    }),
+  batchSetRead: async (messageIds: string[], isRead: boolean) => {
+    const n = await apiFetch<number>(
+      "/messages/batch-read",
+      {
+        method: "POST",
+        body: JSON.stringify({ messageIds, isRead }),
+      },
+      { isWrite: true }
+    );
+    const server = getActiveCacheServerUrl();
+    if (server) {
+      messageIds.forEach((id) => void cachePatchMessage(server, id, { isRead }));
+    }
+    return n;
+  },
+  toggleStar: async (messageId: string) => {
+    const next = await apiFetch<boolean>(
+      `/messages/${encodeURIComponent(messageId)}/star`,
+      { method: "POST" },
+      { isWrite: true }
+    );
+    const server = getActiveCacheServerUrl();
+    if (server) void cachePatchMessage(server, messageId, { isStarred: next });
+    return next;
+  },
   deleteMessage: async (messageId: string) => {
-    await apiFetch<boolean>(`/messages/${encodeURIComponent(messageId)}`, {
-      method: "DELETE",
-    });
+    await apiFetch<boolean>(
+      `/messages/${encodeURIComponent(messageId)}`,
+      { method: "DELETE" },
+      { isWrite: true }
+    );
+    const server = getActiveCacheServerUrl();
+    if (server) void cacheRemoveMessage(server, messageId);
   },
-  batchDeleteMessages: (messageIds: string[]) =>
-    apiFetch<number>("/messages/batch-delete", {
-      method: "POST",
-      body: JSON.stringify({ messageIds }),
-    }),
-  listRules: () => apiFetch<MailRule[]>("/rules"),
+  batchDeleteMessages: async (messageIds: string[]) => {
+    const n = await apiFetch<number>(
+      "/messages/batch-delete",
+      {
+        method: "POST",
+        body: JSON.stringify({ messageIds }),
+      },
+      { isWrite: true }
+    );
+    const server = getActiveCacheServerUrl();
+    if (server) {
+      messageIds.forEach((id) => void cacheRemoveMessage(server, id));
+    }
+    return n;
+  },
+  listRules: () =>
+    readWithCache(
+      () => apiFetch<MailRule[]>("/rules"),
+      (server, data) => cachePutKv(server, "rules", data),
+      async (server) => (await cacheGetKv<MailRule[]>(server, "rules")) ?? []
+    ),
   addRule: (input: NewRuleInput) =>
-    apiFetch<MailRule>("/rules", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
+    apiFetch<MailRule>(
+      "/rules",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      { isWrite: true }
+    ),
   toggleRule: (ruleId: string) =>
-    apiFetch<boolean>(`/rules/${encodeURIComponent(ruleId)}/toggle`, {
-      method: "POST",
-    }),
+    apiFetch<boolean>(
+      `/rules/${encodeURIComponent(ruleId)}/toggle`,
+      { method: "POST" },
+      { isWrite: true }
+    ),
   deleteRule: async (ruleId: string) => {
-    await apiFetch<boolean>(`/rules/${encodeURIComponent(ruleId)}`, {
-      method: "DELETE",
-    });
+    await apiFetch<boolean>(
+      `/rules/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" },
+      { isWrite: true }
+    );
   },
   getUnreadCounts: (accountId: string | null) => {
     const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
-    return apiFetch<UnreadCounts>(`/counts/unread${qs}`);
+    const key = `unread:${accountId || "all"}`;
+    return readWithCache(
+      () => apiFetch<UnreadCounts>(`/counts/unread${qs}`),
+      (server, data) => cachePutKv(server, key, data),
+      async (server) =>
+        (await cacheGetKv<UnreadCounts>(server, key)) ??
+        cacheComputeUnreadCounts(server, accountId)
+    );
   },
   markAllRead: (accountId: string | null, folderRole: string) =>
-    apiFetch<number>("/messages/mark-all-read", {
-      method: "POST",
-      body: JSON.stringify({ accountId, folderRole }),
-    }),
+    apiFetch<number>(
+      "/messages/mark-all-read",
+      {
+        method: "POST",
+        body: JSON.stringify({ accountId, folderRole }),
+      },
+      { isWrite: true }
+    ),
   saveDraft: (input: SaveDraftInput) =>
-    apiFetch<string>("/drafts", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
+    apiFetch<string>(
+      "/drafts",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      { isWrite: true }
+    ),
   deleteDraft: async (draftId: string) => {
-    await apiFetch<boolean>(`/drafts/${encodeURIComponent(draftId)}`, {
-      method: "DELETE",
-    });
+    await apiFetch<boolean>(
+      `/drafts/${encodeURIComponent(draftId)}`,
+      { method: "DELETE" },
+      { isWrite: true }
+    );
   },
   listContacts: (limit = 200) =>
-    apiFetch<ContactItem[]>(`/contacts?limit=${limit}`),
+    readWithCache(
+      () => apiFetch<ContactItem[]>(`/contacts?limit=${limit}`),
+      (server, data) => cachePutKv(server, "contacts", data),
+      async (server) => (await cacheGetKv<ContactItem[]>(server, "contacts")) ?? []
+    ),
   togglePin: (messageId: string) =>
-    apiFetch<boolean>(`/messages/${encodeURIComponent(messageId)}/pin`, {
-      method: "POST",
-    }),
-  listPinnedIds: () => apiFetch<string[]>("/pins"),
+    apiFetch<boolean>(
+      `/messages/${encodeURIComponent(messageId)}/pin`,
+      { method: "POST" },
+      { isWrite: true }
+    ),
+  listPinnedIds: () =>
+    readWithCache(
+      () => apiFetch<string[]>("/pins"),
+      (server, data) => cachePutKv(server, "pins", data),
+      async (server) => (await cacheGetKv<string[]>(server, "pins")) ?? []
+    ),
   setSnooze: async (messageId: string, untilIso: string | null) => {
     await apiFetch<boolean>(
       `/messages/${encodeURIComponent(messageId)}/snooze`,
-      { method: "POST", body: JSON.stringify({ untilIso }) }
+      { method: "POST", body: JSON.stringify({ untilIso }) },
+      { isWrite: true }
     );
   },
   getAppPref: (key: string) =>
-    apiFetch<string | null>(`/prefs/${encodeURIComponent(key)}`),
+    readWithCache(
+      () => apiFetch<string | null>(`/prefs/${encodeURIComponent(key)}`),
+      (server, data) => cachePutKv(server, `pref:${key}`, data),
+      async (server) => (await cacheGetKv<string | null>(server, `pref:${key}`)) ?? null
+    ),
   setAppPref: async (key: string, value: string) => {
-    await apiFetch<boolean>(`/prefs/${encodeURIComponent(key)}`, {
-      method: "PUT",
-      body: JSON.stringify({ value }),
-    });
+    await apiFetch<boolean>(
+      `/prefs/${encodeURIComponent(key)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ value }),
+      },
+      { isWrite: true }
+    );
+    const server = getActiveCacheServerUrl();
+    if (server) void cachePutKv(server, `pref:${key}`, value);
   },
   exportFolderMbox: (accountId: string | null, folderRole: string) => {
     const qs = new URLSearchParams({ folderRole });
     if (accountId) qs.set("accountId", accountId);
-    return apiFetch<string>(`/export/mbox?${qs.toString()}`);
+    return apiFetch<string>(`/export/mbox?${qs.toString()}`, undefined, {
+      timeoutMs: 60000,
+    });
   },
   fetchRemoteFolders: (accountId: string) =>
     apiFetch<string[]>(
@@ -346,7 +635,8 @@ export const remoteMailApi = {
   syncHeadersFast: (accountId: string, limit = 100) =>
     apiFetch<number>(
       `/accounts/${encodeURIComponent(accountId)}/sync-headers?limit=${limit}`,
-      { method: "POST" }
+      { method: "POST" },
+      { isWrite: true, timeoutMs: 60000 }
     ),
   onNewMailEvent: (handler: (payload: { accountId: string }) => void) =>
     Promise.resolve(
@@ -418,21 +708,29 @@ export const serverVaultApi = {
   async saveAttachmentToServer(
     input: SaveToServerAttachmentInput
   ): Promise<SavedAttachmentItem> {
-    return apiFetch<SavedAttachmentItem>("/attachments/saved", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    return apiFetch<SavedAttachmentItem>(
+      "/attachments/saved",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      { isWrite: true, timeoutMs: 60000 }
+    );
   },
 
   async downloadSavedAttachment(id: string): Promise<AttachmentBlob> {
     return apiFetch<AttachmentBlob>(
-      `/attachments/saved/${encodeURIComponent(id)}/download`
+      `/attachments/saved/${encodeURIComponent(id)}/download`,
+      undefined,
+      { timeoutMs: 60000 }
     );
   },
 
   async deleteSavedAttachment(id: string): Promise<void> {
-    await apiFetch(`/attachments/saved/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
+    await apiFetch(
+      `/attachments/saved/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      { isWrite: true }
+    );
   },
 };

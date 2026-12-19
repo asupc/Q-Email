@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_PROVIDERS } from "../data/providers";
-import { isRemoteModeActive, remoteMailApi } from "./remoteApi";
+import {
+  isRemoteModeActive,
+  remoteMailApi,
+  triggerBase64Download,
+} from "./remoteApi";
 import type {
   Account,
   AttachmentBlob,
@@ -702,26 +706,69 @@ ${m.bodyText}
   },
 };
 
+let clientOnlyFlag = isTauriRuntime();
+
+export async function initClientMode(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    clientOnlyFlag = false;
+    return false;
+  }
+  try {
+    clientOnlyFlag = await invoke<boolean>("is_client_only");
+  } catch {
+    clientOnlyFlag = true;
+  }
+  return clientOnlyFlag;
+}
+
+export function isClientOnlyBuild(): boolean {
+  return clientOnlyFlag;
+}
+
+const DESKTOP_SHELL_PROPS = new Set<PropertyKey>([
+  "openExternalUrl",
+  "revealInFolder",
+  "readLocalFileAttachment",
+]);
+
 export const mailApi: typeof localMailApi = new Proxy(localMailApi, {
   get(target, prop, receiver) {
-    if (isRemoteModeActive()) {
+    if (DESKTOP_SHELL_PROPS.has(prop)) {
+      return Reflect.get(target, prop, receiver);
+    }
+    if (isRemoteModeActive() || isClientOnlyBuild()) {
       if (prop === "saveAttachmentToDisk") {
         return async (messageId: string, filename: string): Promise<string> => {
-          const url = remoteMailApi.getAttachmentDownloadUrl(messageId, filename);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          return filename;
+          const blob = await remoteMailApi.getAttachmentBlob(messageId, filename);
+          if (isTauriRuntime()) {
+            return invoke<string>("save_bytes_to_disk", {
+              filename: blob.filename,
+              dataBase64: blob.dataBase64,
+            });
+          }
+          triggerBase64Download(
+            blob.filename,
+            blob.contentType,
+            blob.dataBase64
+          );
+          return blob.filename;
         };
+      }
+      if (prop === "toggleMessageStar") {
+        return remoteMailApi.toggleStar;
       }
       if (prop === "onSyncProgress") {
         return remoteMailApi.onSyncProgressEvent;
       }
       if (prop === "startIdleWatch") {
         return async () => true;
+      }
+      if (prop === "startOAuthLogin") {
+        return async () => {
+          throw new Error(
+            "纯客户端模式下请使用邮箱授权码 / 应用专用密码，或在服务端配置 OAuth 凭据"
+          );
+        };
       }
       if (prop in remoteMailApi) {
         return (remoteMailApi as Record<PropertyKey, unknown>)[prop];

@@ -30,6 +30,7 @@ import {
   Star,
   Sun,
   Trash2,
+  WifiOff,
   X,
 } from "lucide-react";
 import { AccountSettingsModal } from "./components/AccountSettingsModal";
@@ -45,8 +46,14 @@ import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
 import { ServerAttachmentsModal } from "./components/ServerAttachmentsModal";
 import { ServerLoginModal } from "./components/ServerLoginModal";
-import { getRemoteSession, isTauriDesktop, probeServerHealth } from "./services/remoteApi";
-import { mailApi } from "./services/tauriBridge";
+import {
+  getRemoteSession,
+  isOfflineMode,
+  isOfflineReadOnlyMode,
+  isTauriDesktop,
+  probeServerHealth,
+} from "./services/remoteApi";
+import { initClientMode, isClientOnlyBuild, mailApi } from "./services/tauriBridge";
 import type {
   Account,
   ComposeMode,
@@ -126,6 +133,9 @@ export default function App() {
   const [showServerLogin, setShowServerLogin] = useState(false);
   const [showServerAttachments, setShowServerAttachments] = useState(false);
   const [mandatoryServerLogin, setMandatoryServerLogin] = useState(false);
+  const [clientOnlyBuild, setClientOnlyBuild] = useState<boolean>(() => isClientOnlyBuild());
+  const [clientReady, setClientReady] = useState(false);
+  const [offlineMode, setOfflineMode] = useState<boolean>(() => isOfflineMode());
   const [remoteSession, setRemoteSession] = useState(() => getRemoteSession());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
@@ -156,20 +166,19 @@ export default function App() {
     const onExpired = () => {
       setRemoteSession(null);
       setShowServerLogin(true);
-      if (!isTauriDesktop()) setMandatoryServerLogin(true);
+      if (!isTauriDesktop() || isClientOnlyBuild()) {
+        setMandatoryServerLogin(true);
+      }
+    };
+    const onOfflineChanged = () => {
+      setOfflineMode(isOfflineMode());
     };
     window.addEventListener("q-email:auth-expired", onExpired);
-    if (!isTauriDesktop() && !getRemoteSession()) {
-      void probeServerHealth(window.location.origin)
-        .then((info) => {
-          if (info.status === "ok") {
-            setMandatoryServerLogin(true);
-            setShowServerLogin(true);
-          }
-        })
-        .catch(() => {});
-    }
-    return () => window.removeEventListener("q-email:auth-expired", onExpired);
+    window.addEventListener("q-email:offline-changed", onOfflineChanged);
+    return () => {
+      window.removeEventListener("q-email:auth-expired", onExpired);
+      window.removeEventListener("q-email:offline-changed", onOfflineChanged);
+    };
   }, []);
 
   useEffect(() => {
@@ -301,25 +310,55 @@ export default function App() {
       void Notification.requestPermission();
     }
     (async () => {
-      const [pList, aList, pinPref, pollPref] = await Promise.all([
-        mailApi.listProviders(),
-        mailApi.listAccounts(),
-        mailApi.getAppPref("app_lock_pin").catch(() => null),
-        mailApi.getAppPref("poll_minutes").catch(() => null),
-      ]);
-      setProviders(pList);
-      setAccounts(aList);
-      if (pinPref) {
-        setSavedPin(pinPref);
-        setLocked(true);
+      const onlyClient = await initClientMode();
+      setClientOnlyBuild(onlyClient);
+
+      if (onlyClient && !getRemoteSession() && !isOfflineReadOnlyMode()) {
+        setMandatoryServerLogin(true);
+        setShowServerLogin(true);
+        setClientReady(true);
+        return;
       }
-      if (pollPref) setPollMinutes(Number(pollPref) || 0);
-      await loadMessages(null, "inbox", "");
-      await refreshOutbox();
-      for (const acc of aList) {
-        await mailApi.startIdleWatch(acc.id);
+
+      if (!isTauriDesktop() && !getRemoteSession() && !isOfflineReadOnlyMode()) {
+        try {
+          const info = await probeServerHealth(window.location.origin);
+          if (info.status === "ok") {
+            setMandatoryServerLogin(true);
+            setShowServerLogin(true);
+            setClientReady(true);
+            return;
+          }
+        } catch {
+          // fall through to preview/local web mode if health endpoint unavailable
+        }
       }
-      if (aList.length > 0) setIdleActive(true);
+
+      try {
+        const [pList, aList, pinPref, pollPref] = await Promise.all([
+          mailApi.listProviders().catch(() => []),
+          mailApi.listAccounts().catch(() => []),
+          mailApi.getAppPref("app_lock_pin").catch(() => null),
+          mailApi.getAppPref("poll_minutes").catch(() => null),
+        ]);
+        setProviders(pList);
+        setAccounts(aList);
+        if (pinPref) {
+          setSavedPin(pinPref);
+          setLocked(true);
+        }
+        if (pollPref) setPollMinutes(Number(pollPref) || 0);
+        await loadMessages(null, "inbox", "").catch(() => {});
+        await refreshOutbox();
+        if (!isOfflineMode()) {
+          for (const acc of aList) {
+            await mailApi.startIdleWatch(acc.id).catch(() => {});
+          }
+          if (aList.length > 0) setIdleActive(true);
+        }
+      } finally {
+        setClientReady(true);
+      }
     })();
   }, []);
 
@@ -379,11 +418,13 @@ export default function App() {
   }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
 
   useEffect(() => {
+    if (!clientReady) return;
+    if (clientOnlyBuild && !remoteSession && !isOfflineReadOnlyMode()) return;
     const timer = setTimeout(() => {
-      void loadMessages(selectedAccountId, folderRole, searchQuery);
+      void loadMessages(selectedAccountId, folderRole, searchQuery).catch(() => {});
     }, 150);
     return () => clearTimeout(timer);
-  }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
+  }, [clientReady, clientOnlyBuild, remoteSession, selectedAccountId, folderRole, searchQuery, loadMessages]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -765,18 +806,26 @@ export default function App() {
             type="button"
             onClick={() => setShowServerLogin(true)}
             title={
-              remoteSession
-                ? `已连接私有服务器：${remoteSession.serverUrl}`
-                : "连接个人自托管服务器（多端同步）"
+              offlineMode
+                ? "当前处于离线缓存模式（点击管理连接与缓存）"
+                : remoteSession
+                  ? `已连接私有服务器：${remoteSession.serverUrl}`
+                  : "连接个人自托管服务器（多端同步）"
             }
             className={`hidden items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition md:inline-flex ${
-              remoteSession
-                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              offlineMode
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                : remoteSession
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             }`}
           >
-            <Cloud className="h-3.5 w-3.5" />
-            {remoteSession ? "云端已连" : "服务器"}
+            {offlineMode ? (
+              <WifiOff className="h-3.5 w-3.5" />
+            ) : (
+              <Cloud className="h-3.5 w-3.5" />
+            )}
+            {offlineMode ? "离线缓存" : remoteSession ? "云端已连" : "服务器"}
           </button>
 
           <button
@@ -835,6 +884,45 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {offlineMode && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/70 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isOfflineReadOnlyMode()
+                ? "离线只读模式：当前正在查看本地已缓存的服务端数据。"
+                : "无法连接到服务端：已自动切换为离线缓存查看模式（写操作暂不可用）。"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (!remoteSession || isOfflineReadOnlyMode()) {
+                setShowServerLogin(true);
+                return;
+              }
+              void (async () => {
+                try {
+                  const [pList, aList] = await Promise.all([
+                    mailApi.listProviders(),
+                    mailApi.listAccounts(),
+                  ]);
+                  setProviders(pList);
+                  setAccounts(aList);
+                  await loadMessages(selectedAccountId, folderRole, searchQuery);
+                  setOfflineMode(isOfflineMode());
+                } catch {
+                  setShowServerLogin(true);
+                }
+              })();
+            }}
+            className="shrink-0 rounded border border-amber-400/70 bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-amber-900/50 dark:text-amber-100"
+          >
+            {remoteSession && !isOfflineReadOnlyMode() ? "重试连接" : "连接服务端"}
+          </button>
+        </div>
+      )}
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {mobileMenuOpen && (
@@ -1383,13 +1471,15 @@ export default function App() {
           type="button"
           onClick={() => setShowServerLogin(true)}
           className={`flex flex-1 flex-col items-center gap-0.5 py-1.5 text-[10px] font-medium ${
-            remoteSession
-              ? "text-emerald-600 dark:text-emerald-400"
-              : "text-slate-500 dark:text-slate-400"
+            offlineMode
+              ? "text-amber-600 dark:text-amber-400"
+              : remoteSession
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-slate-500 dark:text-slate-400"
           }`}
         >
-          <Cloud className="h-4 w-4" />
-          <span>{remoteSession ? "云端" : "连接"}</span>
+          {offlineMode ? <WifiOff className="h-4 w-4" /> : <Cloud className="h-4 w-4" />}
+          <span>{offlineMode ? "离线" : remoteSession ? "云端" : "连接"}</span>
         </button>
       </nav>
 
@@ -1429,12 +1519,50 @@ export default function App() {
       {showServerLogin && (
         <ServerLoginModal
           mandatory={mandatoryServerLogin}
+          clientOnly={clientOnlyBuild}
           onClose={() => setShowServerLogin(false)}
           onAuthChanged={() => {
             const next = getRemoteSession();
             setRemoteSession(next);
-            setMandatoryServerLogin(false);
-            window.location.reload();
+            setOfflineMode(isOfflineMode());
+            if (isOfflineReadOnlyMode()) {
+              setMandatoryServerLogin(false);
+              setShowServerLogin(false);
+              void (async () => {
+                const [pList, aList, pinPref, pollPref] = await Promise.all([
+                  mailApi.listProviders().catch(() => []),
+                  mailApi.listAccounts().catch(() => []),
+                  mailApi.getAppPref("app_lock_pin").catch(() => null),
+                  mailApi.getAppPref("poll_minutes").catch(() => null),
+                ]);
+                setProviders(pList);
+                setAccounts(aList);
+                if (pinPref) {
+                  setSavedPin(pinPref);
+                  setLocked(true);
+                }
+                if (pollPref) setPollMinutes(Number(pollPref) || 0);
+                await loadMessages(null, "inbox", "").catch(() => {});
+                await refreshOutbox();
+              })();
+              return;
+            }
+            if (next) {
+              setMandatoryServerLogin(false);
+              window.location.reload();
+              return;
+            }
+            // 已退出登录
+            setAccounts([]);
+            setMessages([]);
+            setChatMessages([]);
+            setSelectedMessageId(null);
+            if (clientOnlyBuild || !isTauriDesktop()) {
+              setMandatoryServerLogin(true);
+              setShowServerLogin(true);
+            } else {
+              window.location.reload();
+            }
           }}
         />
       )}
