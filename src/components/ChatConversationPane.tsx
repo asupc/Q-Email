@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import DOMPurify from "dompurify";
+import { EmailHtmlFrame } from "./EmailHtmlFrame";
 import {
   ArrowLeft,
   CheckCheck,
@@ -178,6 +178,9 @@ interface ChatConversationPaneProps {
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
   defaultPlainMode?: boolean;
+  defaultRemoteImages?: boolean;
+  darkMode?: boolean;
+  fontSize?: "sm" | "md" | "lg";
 }
 
 export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
@@ -191,6 +194,9 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onOpenVault,
   onOpenServerLogin,
   defaultPlainMode = false,
+  defaultRemoteImages = true,
+  darkMode = false,
+  fontSize = "md",
 }) => {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
@@ -409,11 +415,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
           const showSubject =
             !prev || prev.subject.trim() !== msg.subject.trim();
           const showPlain = defaultPlainMode ? !plainTextIds.has(msg.id) : plainTextIds.has(msg.id);
-          const cleanHtml = msg.bodyHtml
-            ? DOMPurify.sanitize(msg.bodyHtml, {
-                USE_PROFILES: { html: true },
-              })
-            : "";
+          const hasHtml = Boolean(msg.bodyHtml && msg.bodyHtml.trim().length > 0);
           const textBody = (msg.bodyText || msg.snippet || "(无正文)").trim();
 
           return (
@@ -450,7 +452,9 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
               </div>
 
               <div
-                className={`max-w-[86%] rounded-2xl px-4 py-2.5 shadow-sm ${
+                className={`min-w-0 max-w-[88%] overflow-hidden rounded-2xl px-4 py-2.5 shadow-sm ${
+                  !showPlain && hasHtml ? "w-full" : ""
+                } ${
                   mine
                     ? "rounded-tr-sm bg-blue-600 text-white"
                     : "rounded-tl-sm border border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -468,10 +472,14 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                   </div>
                 )}
 
-                {!showPlain && cleanHtml ? (
-                  <div
-                    className="prose prose-sm max-w-none overflow-x-auto rounded bg-white p-2.5 text-slate-900"
-                    dangerouslySetInnerHTML={{ __html: cleanHtml }}
+                {!showPlain && hasHtml && msg.bodyHtml ? (
+                  <EmailHtmlFrame
+                    html={msg.bodyHtml}
+                    darkMode={darkMode}
+                    allowRemoteImages={defaultRemoteImages}
+                    fontSize={fontSize}
+                    maxCollapsedHeight={520}
+                    compact
                   />
                 ) : (
                   <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed">
@@ -526,7 +534,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                   </div>
                 )}
 
-                {cleanHtml && (
+                {hasHtml && (
                   <div className="mt-1.5 flex justify-end">
                     <button
                       type="button"

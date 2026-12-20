@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import DOMPurify from "dompurify";
+import { EmailHtmlFrame } from "./EmailHtmlFrame";
 import {
   ChevronDown,
   ChevronRight,
@@ -45,6 +45,7 @@ interface ReadingPaneProps {
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
   defaultRemoteImages?: boolean;
+  darkMode?: boolean;
   fontSize?: "sm" | "md" | "lg";
   snoozeHours?: number;
 }
@@ -99,6 +100,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onOpenVault,
   onOpenServerLogin,
   defaultRemoteImages = false,
+  darkMode = false,
   fontSize = "md",
   snoozeHours = 2,
 }) => {
@@ -131,20 +133,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setThreadMessages(list.filter((item) => item.id !== message.id));
     });
   }, [message?.id, message?.threadId, defaultRemoteImages]);
-
-  const sanitizedHtml = useMemo(() => {
-    if (!message?.bodyHtml) return null;
-    const clean = DOMPurify.sanitize(message.bodyHtml, {
-      USE_PROFILES: { html: true },
-      FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input"],
-      FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
-    });
-    if (allowRemoteImages) return clean;
-    return clean.replace(
-      /<img\b[^>]*\bsrc=["']https?:\/\/[^"']+["'][^>]*>/gi,
-      '<span style="display:inline-block;padding:2px 8px;border:1px dashed #94a3b8;color:#475569;font-size:12px;">[已拦截外部图片]</span>'
-    );
-  }, [message?.bodyHtml, allowRemoteImages]);
 
   const suspicious = useMemo(
     () => (message ? hasSuspiciousLinks(message.bodyHtml, message.fromEmail) : false),
@@ -596,10 +584,12 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 : "text-[14.5px]"
           }`}
         >
-          {sanitizedHtml ? (
-            <div
-              className="prose prose-sm max-w-none break-words dark:prose-invert"
-              dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+          {message.bodyHtml ? (
+            <EmailHtmlFrame
+              html={message.bodyHtml}
+              darkMode={darkMode}
+              allowRemoteImages={allowRemoteImages}
+              fontSize={fontSize}
             />
           ) : (
             <pre className="whitespace-pre-wrap font-sans leading-relaxed text-slate-800 dark:text-slate-200">

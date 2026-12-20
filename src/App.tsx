@@ -1443,6 +1443,9 @@ export default function App() {
                 onMarkConversationRead={handleMarkConversationRead}
                 onToggleStar={(msg) => void handleToggleStar(msg)}
                 defaultPlainMode={chatDefaultPlain}
+                defaultRemoteImages={autoRemoteImages}
+                darkMode={darkMode}
+                fontSize={readingFontSize}
                 onBack={() => setMobilePane("list")}
                 onOpenVault={() => setShowServerAttachments(true)}
                 onOpenServerLogin={() => setShowServerLogin(true)}
@@ -1462,6 +1465,7 @@ export default function App() {
                 onSnooze={(msg, h) => void handleSnooze(msg, h)}
                 onDelete={(msg) => void handleDelete(msg)}
                 defaultRemoteImages={autoRemoteImages}
+                darkMode={darkMode}
                 fontSize={readingFontSize}
                 snoozeHours={snoozeHours}
                 onBack={() => setMobilePane("list")}
