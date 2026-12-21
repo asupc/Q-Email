@@ -2,6 +2,111 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 默认皮肤：晴空蓝 (ocean) */
+:root,
+html[data-skin="ocean"] {
+  --skin-50: 239 246 255;
+  --skin-100: 219 234 254;
+  --skin-200: 191 219 254;
+  --skin-300: 147 197 253;
+  --skin-400: 96 165 250;
+  --skin-500: 59 130 246;
+  --skin-600: 37 99 235;
+  --skin-700: 29 78 216;
+  --skin-800: 30 64 175;
+  --skin-900: 30 58 138;
+  --skin-950: 23 37 84;
+  --skin-canvas-tint: rgba(37, 99, 235, 0.03);
+}
+
+/* 星云紫 (violet) */
+html[data-skin="violet"] {
+  --skin-50: 245 243 255;
+  --skin-100: 237 233 254;
+  --skin-200: 221 214 254;
+  --skin-300: 196 181 253;
+  --skin-400: 167 139 250;
+  --skin-500: 139 92 246;
+  --skin-600: 124 58 237;
+  --skin-700: 109 40 217;
+  --skin-800: 91 33 182;
+  --skin-900: 76 29 149;
+  --skin-950: 46 16 101;
+  --skin-canvas-tint: rgba(124, 58, 237, 0.035);
+}
+
+/* 森系翠绿 (emerald) */
+html[data-skin="emerald"] {
+  --skin-50: 236 253 245;
+  --skin-100: 209 250 229;
+  --skin-200: 167 243 208;
+  --skin-300: 110 231 183;
+  --skin-400: 52 211 153;
+  --skin-500: 16 185 129;
+  --skin-600: 5 150 105;
+  --skin-700: 4 120 87;
+  --skin-800: 6 95 70;
+  --skin-900: 6 78 59;
+  --skin-950: 2 44 34;
+  --skin-canvas-tint: rgba(5, 150, 105, 0.035);
+}
+
+/* 绯樱玫瑰 (rose) */
+html[data-skin="rose"] {
+  --skin-50: 255 241 242;
+  --skin-100: 255 228 230;
+  --skin-200: 254 205 211;
+  --skin-300: 253 164 175;
+  --skin-400: 251 113 133;
+  --skin-500: 244 63 94;
+  --skin-600: 225 29 72;
+  --skin-700: 190 18 60;
+  --skin-800: 159 18 57;
+  --skin-900: 136 19 55;
+  --skin-950: 76 5 25;
+  --skin-canvas-tint: rgba(225, 29, 72, 0.03);
+}
+
+/* 暖阳琥珀 (amber) */
+html[data-skin="amber"] {
+  --skin-50: 255 251 235;
+  --skin-100: 254 243 199;
+  --skin-200: 253 230 138;
+  --skin-300: 252 211 77;
+  --skin-400: 251 191 36;
+  --skin-500: 245 158 11;
+  --skin-600: 217 119 6;
+  --skin-700: 180 83 9;
+  --skin-800: 146 64 14;
+  --skin-900: 120 53 15;
+  --skin-950: 69 26 3;
+  --skin-canvas-tint: rgba(217, 119, 6, 0.035);
+}
+
+/* 极简石墨 (graphite) */
+html[data-skin="graphite"] {
+  --skin-50: 244 244 245;
+  --skin-100: 228 228 231;
+  --skin-200: 212 212 216;
+  --skin-300: 161 161 170;
+  --skin-400: 113 113 122;
+  --skin-500: 82 82 91;
+  --skin-600: 39 39 42;
+  --skin-700: 24 24 27;
+  --skin-800: 39 39 42;
+  --skin-900: 24 24 27;
+  --skin-950: 9 9 11;
+  --skin-canvas-tint: rgba(39, 39, 42, 0.03);
+}
+
+html.dark[data-skin="graphite"] {
+  --skin-400: 212 212 216;
+  --skin-500: 161 161 170;
+  --skin-600: 82 82 91;
+  --skin-700: 113 113 122;
+  --skin-950: 39 39 42;
+}
+
 @layer base {
   html,
   body,
@@ -9,10 +114,38 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 
-/* Windows 11 Fluent-like thin scrollbars */
+.skin-header-glass {
+  background-image: linear-gradient(
+    90deg,
+    var(--skin-canvas-tint),
+    transparent 40%,
+    var(--skin-canvas-tint)
+  );
+}
+
+.skin-primary-btn {
+  background-image: linear-gradient(
+    135deg,
+    rgb(var(--skin-500)),
+    rgb(var(--skin-600))
+  );
+  box-shadow: 0 4px 12px -3px rgb(var(--skin-600) / 0.45);
+}
+
+.skin-primary-btn:hover {
+  background-image: linear-gradient(
+    135deg,
+    rgb(var(--skin-600)),
+    rgb(var(--skin-700))
+  );
+}
+
+/* 精致细滚动条（随当前皮肤着色） */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -23,10 +156,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.28);
+  background: rgba(100, 116, 139, 0.25);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.5);
+  background: rgb(var(--skin-500) / 0.55);
 }

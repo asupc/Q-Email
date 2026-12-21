@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Bell,
+  Check,
   CheckCircle2,
   Cloud,
   Database,
@@ -32,12 +33,14 @@ import {
 } from "../services/offlineCache";
 import { getRemoteSession, isOfflineMode } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
+import { THEME_SKINS, type ThemeSkinId } from "../styles/themeSkins";
 import type { Account, AuthMethod } from "../types/mail";
 
 export type ReadingFontSize = "sm" | "md" | "lg";
 
 export interface AppSettingsSnapshot {
   darkMode: boolean;
+  themeSkin: ThemeSkinId;
   viewMode: "list" | "chat";
   splitLayout: "right" | "bottom";
   autoRemoteImages: boolean;
@@ -694,6 +697,53 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                       <Moon className="h-3.5 w-3.5" />
                       深色
                     </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-200/70 pt-3 dark:border-slate-700/70">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        配色皮肤
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        6 套精选主题色，自动适配浅色与深色模式并同步云端
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {THEME_SKINS.map((skin) => {
+                      const active = settings.themeSkin === skin.id;
+                      return (
+                        <button
+                          key={skin.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ themeSkin: skin.id })}
+                          className={`group flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                            active
+                              ? "border-blue-500 bg-blue-50/70 ring-1 ring-blue-500/30 dark:border-blue-400 dark:bg-blue-950/50"
+                              : "border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-600"
+                          }`}
+                        >
+                          <span
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white shadow-sm"
+                            style={{
+                              backgroundImage: `linear-gradient(135deg, ${skin.swatchFrom}, ${skin.swatchTo})`,
+                            }}
+                          >
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {skin.name}
+                            </div>
+                            <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                              {skin.desc}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

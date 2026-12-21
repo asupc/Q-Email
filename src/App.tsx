@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  Check,
   CheckCheck,
   Clock,
   Cloud,
@@ -15,9 +16,11 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Palette,
   Paperclip,
   PanelBottom,
   PanelRight,
+  Pencil,
   PenSquare,
   Pin,
   Plus,
@@ -34,6 +37,7 @@ import {
   X,
 } from "lucide-react";
 import { AccountSettingsModal, type AppSettingsSnapshot, type ReadingFontSize } from "./components/AccountSettingsModal";
+import { THEME_SKINS, applyThemeSkin, isValidThemeSkin, loadSavedThemeSkin, type ThemeSkinId } from "./styles/themeSkins";
 import { AddAccountModal } from "./components/AddAccountModal";
 import {
   ChatConversationPane,
@@ -124,11 +128,30 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(
     () => localStorage.getItem("q-email-theme") === "dark"
   );
+  const [themeSkin, setThemeSkin] = useState<ThemeSkinId>(() => loadSavedThemeSkin());
+  const [showSkinPicker, setShowSkinPicker] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<"list" | "chat">(
     () => (localStorage.getItem("q-email-view-mode") as "list" | "chat") || "list"
   );
   const [chatMessages, setChatMessages] = useState<EmailMessage[]>([]);
   const [selectedPeerEmail, setSelectedPeerEmail] = useState<string | null>(null);
+  const [chatCustomTitles, setChatCustomTitles] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("q-email-chat-custom-titles");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [chatPinnedPeers, setChatPinnedPeers] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem("q-email-chat-pinned-peers");
+      const arr = raw ? (JSON.parse(raw) as string[]) : [];
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [splitLayout, setSplitLayout] = useState<"right" | "bottom">(
     () => (localStorage.getItem("q-email-layout") as "right" | "bottom") || "right"
   );
@@ -190,6 +213,10 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
+    applyThemeSkin(themeSkin);
+  }, [themeSkin]);
+
+  useEffect(() => {
     localStorage.setItem("q-email-layout", splitLayout);
   }, [splitLayout]);
 
@@ -199,6 +226,10 @@ export default function App() {
 
   const handleUpdateSettings = (patch: Partial<AppSettingsSnapshot>) => {
     if (patch.darkMode !== undefined) setDarkMode(patch.darkMode);
+    if (patch.themeSkin !== undefined) {
+      setThemeSkin(patch.themeSkin);
+      void mailApi.setAppPref("ui_theme_skin", patch.themeSkin).catch(() => {});
+    }
     if (patch.viewMode !== undefined) setViewMode(patch.viewMode);
     if (patch.splitLayout !== undefined) setSplitLayout(patch.splitLayout);
     if (patch.autoRemoteImages !== undefined) {
@@ -281,15 +312,100 @@ export default function App() {
     });
   }, [messages, filterMode, pinnedIds]);
 
+  useEffect(() => {
+    if (!clientReady) return;
+    if (clientOnlyBuild && !remoteSession) return;
+    void Promise.all([
+      mailApi.getAppPref("chat_custom_titles").catch(() => null),
+      mailApi.getAppPref("chat_pinned_peers").catch(() => null),
+      mailApi.getAppPref("ui_theme_skin").catch(() => null),
+    ]).then(([titlesRaw, pinsRaw, skinRaw]) => {
+      if (isValidThemeSkin(skinRaw)) {
+        setThemeSkin(skinRaw);
+        applyThemeSkin(skinRaw);
+      }
+      if (titlesRaw) {
+        try {
+          const parsed = JSON.parse(titlesRaw) as Record<string, string>;
+          if (parsed && typeof parsed === "object") {
+            setChatCustomTitles(parsed);
+            localStorage.setItem("q-email-chat-custom-titles", JSON.stringify(parsed));
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+      if (pinsRaw) {
+        try {
+          const parsed = JSON.parse(pinsRaw) as string[];
+          if (Array.isArray(parsed)) {
+            setChatPinnedPeers(new Set(parsed));
+            localStorage.setItem("q-email-chat-pinned-peers", JSON.stringify(parsed));
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+    });
+  }, [clientReady, clientOnlyBuild, remoteSession]);
+
+  const chatCustomTitlesRef = useRef(chatCustomTitles);
+  chatCustomTitlesRef.current = chatCustomTitles;
+  const chatPinnedPeersRef = useRef(chatPinnedPeers);
+  chatPinnedPeersRef.current = chatPinnedPeers;
+
+  const handleRenameConversation = useCallback(async (peerEmail: string, newTitle: string) => {
+    const trimmed = newTitle.trim();
+    const next = { ...chatCustomTitlesRef.current };
+    if (trimmed) next[peerEmail] = trimmed;
+    else delete next[peerEmail];
+    chatCustomTitlesRef.current = next;
+    setChatCustomTitles(next);
+    try {
+      localStorage.setItem("q-email-chat-custom-titles", JSON.stringify(next));
+    } catch {
+      // ignore storage quota
+    }
+    setStatusBanner(trimmed ? `已修改会话标题为「${trimmed}」` : "已恢复默认会话标题");
+    try {
+      await mailApi.setAppPref("chat_custom_titles", JSON.stringify(next));
+    } catch {
+      // local copy already saved
+    }
+  }, []);
+
+  const handleTogglePinConversation = useCallback(async (peerEmail: string) => {
+    const next = new Set(chatPinnedPeersRef.current);
+    const nowPinned = !next.has(peerEmail);
+    if (nowPinned) next.add(peerEmail);
+    else next.delete(peerEmail);
+    const nextArr = Array.from(next);
+    chatPinnedPeersRef.current = next;
+    setChatPinnedPeers(next);
+    try {
+      localStorage.setItem("q-email-chat-pinned-peers", JSON.stringify(nextArr));
+    } catch {
+      // ignore
+    }
+    setStatusBanner(nowPinned ? "已置顶该会话" : "已取消置顶会话");
+    try {
+      await mailApi.setAppPref("chat_pinned_peers", JSON.stringify(nextArr));
+    } catch {
+      // local copy already saved
+    }
+  }, []);
+
   const contactConversations = useMemo(
     () =>
       buildContactConversations(
         chatMessages,
         accountMap,
         filterMode,
-        searchQuery
+        searchQuery,
+        chatCustomTitles,
+        chatPinnedPeers
       ),
-    [chatMessages, accountMap, filterMode, searchQuery]
+    [chatMessages, accountMap, filterMode, searchQuery, chatCustomTitles, chatPinnedPeers]
   );
 
   const activeConversation = useMemo(
@@ -914,6 +1030,22 @@ export default function App() {
     await refreshCountsAndPins(selectedAccountId);
   };
 
+  const handleMarkConversationUnread = async (conv: ContactConversation) => {
+    const target =
+      [...conv.messages].reverse().find((m) => !isOutgoingMessage(m, accountMap)) ??
+      conv.lastMessage;
+    if (!target) return;
+    await mailApi.setMessageRead(target.id, false);
+    setChatMessages((prev) =>
+      prev.map((m) => (m.id === target.id ? { ...m, isRead: false } : m))
+    );
+    setMessages((prev) =>
+      prev.map((m) => (m.id === target.id ? { ...m, isRead: false } : m))
+    );
+    await refreshCountsAndPins(selectedAccountId);
+    setStatusBanner(`已将「${conv.displayName}」标为未读`);
+  };
+
   const handleSelectConversation = async (conv: ContactConversation) => {
     setSelectedPeerEmail(conv.peerEmail);
     setMobilePane("detail");
@@ -1427,7 +1559,7 @@ export default function App() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索邮件 (Ctrl+K)"
-            className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+            className="w-full rounded-lg border border-slate-200/90 bg-slate-50/80 py-1.5 pl-8 pr-3 text-xs text-slate-800 transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700/80 dark:bg-slate-800/70 dark:text-slate-100 dark:focus:bg-slate-900"
           />
         </div>
 
@@ -1499,11 +1631,77 @@ export default function App() {
             <Filter className="h-3.5 w-3.5" />
             规则
           </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowSkinPicker((v) => !v)}
+              title="切换界面配色皮肤"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                showSkinPicker
+                  ? "border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              <Palette className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden xl:inline">换肤</span>
+            </button>
+            {showSkinPicker && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowSkinPicker(false)}
+                />
+                <div className="absolute right-0 top-10 z-50 w-64 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      配色皮肤
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {THEME_SKINS.find((s) => s.id === themeSkin)?.name}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {THEME_SKINS.map((skin) => {
+                      const active = themeSkin === skin.id;
+                      return (
+                        <button
+                          key={skin.id}
+                          type="button"
+                          onClick={() => {
+                            handleUpdateSettings({ themeSkin: skin.id });
+                            setShowSkinPicker(false);
+                            setStatusBanner(`已切换皮肤：${skin.name}`);
+                          }}
+                          className={`flex items-center gap-2 rounded-xl border px-2 py-1.5 text-left transition ${
+                            active
+                              ? "border-blue-500 bg-blue-50/80 dark:border-blue-400 dark:bg-blue-950/50"
+                              : "border-slate-200/80 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/70"
+                          }`}
+                        >
+                          <span
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white shadow-sm"
+                            style={{
+                              backgroundImage: `linear-gradient(135deg, ${skin.swatchFrom}, ${skin.swatchTo})`,
+                            }}
+                          >
+                            {active && <Check className="h-3 w-3" />}
+                          </span>
+                          <span className="truncate text-[11.5px] font-medium text-slate-700 dark:text-slate-200">
+                            {skin.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setDarkMode((d) => !d)}
             title="切换深浅色主题"
-            className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
@@ -1530,7 +1728,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openCompose("new")}
-            className="hidden items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 md:inline-flex"
+            className="skin-primary-btn hidden items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition active:scale-[0.98] md:inline-flex"
           >
             <PenSquare className="h-3.5 w-3.5" />
             写邮件
@@ -2044,13 +2242,16 @@ export default function App() {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <span
-                                className={`truncate text-xs ${
+                                className={`flex items-center gap-1 truncate text-xs ${
                                   conv.unreadCount > 0
                                     ? "font-bold text-slate-950 dark:text-white"
                                     : "font-semibold text-slate-800 dark:text-slate-200"
                                 }`}
                               >
-                                {conv.displayName}
+                                {conv.isPinned && (
+                                  <Pin className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                                )}
+                                <span className="truncate">{conv.displayName}</span>
                               </span>
                               <span className="shrink-0 font-mono text-[10.5px] text-slate-400">
                                 {new Date(conv.lastMessage.dateIso).toLocaleDateString("zh-CN", {
@@ -2070,17 +2271,51 @@ export default function App() {
                             </div>
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteConversation(conv);
-                          }}
-                          title="删除整个会话（同步删除服务器与邮箱账号数据）"
-                          className="shrink-0 rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleTogglePinConversation(conv.peerEmail);
+                            }}
+                            title={conv.isPinned ? "取消置顶会话" : "置顶会话"}
+                            className={`rounded p-1 transition ${
+                              conv.isPinned
+                                ? "text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-950/60"
+                                : "text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800"
+                            }`}
+                          >
+                            <Pin className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const input = window.prompt(
+                                `修改会话标题（留空恢复默认「${conv.defaultName}」）`,
+                                conv.customTitle ?? conv.displayName
+                              );
+                              if (input !== null) {
+                                void handleRenameConversation(conv.peerEmail, input);
+                              }
+                            }}
+                            title="修改会话标题"
+                            className="rounded p-1 text-slate-400 transition hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 dark:hover:text-blue-400"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteConversation(conv);
+                            }}
+                            title="删除整个会话（同步删除服务器与邮箱账号数据）"
+                            className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })
@@ -2261,6 +2496,9 @@ export default function App() {
                 onSendQuickReply={handleSend}
                 onOpenFullCompose={(msg) => openCompose("reply", msg)}
                 onMarkConversationRead={handleMarkConversationRead}
+                onMarkConversationUnread={handleMarkConversationUnread}
+                onRenameConversation={handleRenameConversation}
+                onTogglePinConversation={handleTogglePinConversation}
                 onToggleStar={(msg) => void handleToggleStar(msg)}
                 onDeleteMessage={(msg) => void handleDelete(msg)}
                 onDeleteConversation={(conv) => void handleDeleteConversation(conv)}
@@ -2446,6 +2684,7 @@ export default function App() {
           accounts={accounts}
           settings={{
             darkMode,
+            themeSkin,
             viewMode,
             splitLayout,
             autoRemoteImages,

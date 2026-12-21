@@ -2,14 +2,19 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { EmailHtmlFrame } from "./EmailHtmlFrame";
 import {
   ArrowLeft,
+  Check,
   CheckCheck,
   Code2,
   CloudUpload,
   Download,
   ExternalLink,
   FolderOpen,
+  Mail,
   MessageSquare,
   Paperclip,
+  Pencil,
+  Pin,
+  RotateCcw,
   Send,
   Star,
   Trash2,
@@ -28,6 +33,9 @@ import type {
 export interface ContactConversation {
   peerEmail: string;
   displayName: string;
+  defaultName: string;
+  customTitle?: string;
+  isPinned?: boolean;
   accountId: string;
   messages: EmailMessage[];
   lastMessage: EmailMessage;
@@ -77,7 +85,9 @@ export function buildContactConversations(
   messages: EmailMessage[],
   accountMap: Map<string, Account>,
   filterMode: "all" | "unread" | "attachments",
-  searchQuery: string
+  searchQuery: string,
+  customTitles?: Record<string, string>,
+  pinnedPeers?: Set<string>
 ): ContactConversation[] {
   const groups = new Map<string, EmailMessage[]>();
 
@@ -118,13 +128,16 @@ export function buildContactConversations(
           m.fromName &&
           m.fromName.trim().toLowerCase() !== peerEmail
       );
-    const displayName =
+    const defaultName =
       receivedSample?.fromName?.trim() ||
       peerEmail.split("@")[0] ||
       peerEmail;
+    const customTitle = customTitles?.[peerEmail]?.trim() || undefined;
+    const displayName = customTitle || defaultName;
+    const isPinned = Boolean(pinnedPeers?.has(peerEmail));
 
     if (q) {
-      const hay = `${displayName} ${peerEmail} ${sorted
+      const hay = `${displayName} ${defaultName} ${peerEmail} ${sorted
         .map((m) => `${m.subject} ${m.snippet}`)
         .join(" ")}`.toLowerCase();
       if (!hay.includes(q)) continue;
@@ -133,6 +146,9 @@ export function buildContactConversations(
     conversations.push({
       peerEmail,
       displayName,
+      defaultName,
+      customTitle,
+      isPinned,
       accountId: lastMessage.accountId,
       messages: sorted,
       lastMessage,
@@ -141,9 +157,12 @@ export function buildContactConversations(
     });
   }
 
-  return conversations.sort((a, b) =>
-    b.lastMessage.dateIso.localeCompare(a.lastMessage.dateIso)
-  );
+  return conversations.sort((a, b) => {
+    const ap = a.isPinned ? 1 : 0;
+    const bp = b.isPinned ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    return b.lastMessage.dateIso.localeCompare(a.lastMessage.dateIso);
+  });
 }
 
 function formatChatTime(dateIso: string): string {
@@ -194,6 +213,9 @@ interface ChatConversationPaneProps {
   onSendQuickReply: (req: SendMailRequest) => Promise<void>;
   onOpenFullCompose: (lastMsg: EmailMessage) => void;
   onMarkConversationRead: (conv: ContactConversation) => Promise<void>;
+  onMarkConversationUnread?: (conv: ContactConversation) => Promise<void>;
+  onRenameConversation?: (peerEmail: string, newTitle: string) => void | Promise<void>;
+  onTogglePinConversation?: (peerEmail: string) => void | Promise<void>;
   onToggleStar: (msg: EmailMessage) => void;
   onDeleteMessage?: (msg: EmailMessage) => void | Promise<void>;
   onDeleteConversation?: (conv: ContactConversation) => void | Promise<void>;
@@ -214,6 +236,9 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onSendQuickReply,
   onOpenFullCompose,
   onMarkConversationRead,
+  onMarkConversationUnread,
+  onRenameConversation,
+  onTogglePinConversation,
   onToggleStar,
   onDeleteMessage,
   onDeleteConversation,
@@ -230,6 +255,8 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   const [replyText, setReplyText] = useState("");
   const [sendMode, setSendMode] = useState<"re" | "new">(defaultSendMode);
   const [customSubject, setCustomSubject] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
   const [attachments, setAttachments] = useState<OutgoingAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -277,6 +304,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
       setDownloadError(null);
       setAttachError(null);
       setCustomSubject("");
+      setEditingTitle(false);
       setAttachments([]);
       setSendMode(defaultSendMode);
       setVisibleCount(20);
@@ -589,22 +617,115 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
             {conversation.displayName.slice(0, 1).toUpperCase()}
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                {conversation.displayName}
-              </h2>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                {conversation.messages.length} 封往来
-              </span>
-            </div>
+            {editingTitle ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void onRenameConversation?.(conversation.peerEmail, titleDraft.trim());
+                  setEditingTitle(false);
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setEditingTitle(false);
+                  }}
+                  placeholder={conversation.defaultName}
+                  className="w-40 rounded border border-blue-400 bg-white px-2 py-0.5 text-xs font-semibold text-slate-900 outline-none focus:ring-1 focus:ring-blue-500 sm:w-52 dark:border-blue-500 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  title="保存会话标题"
+                  className="rounded p-1 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                {conversation.customTitle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onRenameConversation?.(conversation.peerEmail, "");
+                      setEditingTitle(false);
+                    }}
+                    title="恢复默认名称"
+                    className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingTitle(false)}
+                  title="取消"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                {conversation.isPinned && (
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                )}
+                <h2
+                  onDoubleClick={() => {
+                    if (!onRenameConversation) return;
+                    setTitleDraft(conversation.customTitle ?? conversation.displayName);
+                    setEditingTitle(true);
+                  }}
+                  title={onRenameConversation ? "双击修改会话标题" : undefined}
+                  className="cursor-pointer truncate text-sm font-bold text-slate-900 dark:text-slate-100"
+                >
+                  {conversation.displayName}
+                </h2>
+                {onRenameConversation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitleDraft(conversation.customTitle ?? conversation.displayName);
+                      setEditingTitle(true);
+                    }}
+                    title="修改会话标题"
+                    className="rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 dark:hover:text-blue-400"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                )}
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {conversation.messages.length} 封往来
+                </span>
+              </div>
+            )}
             <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
               {conversation.peerEmail}
+              {conversation.customTitle && conversation.defaultName !== conversation.customTitle
+                ? ` · 原名：${conversation.defaultName}`
+                : ""}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {conversation.unreadCount > 0 && (
+          {onTogglePinConversation && (
+            <button
+              type="button"
+              onClick={() => void onTogglePinConversation(conversation.peerEmail)}
+              title={conversation.isPinned ? "取消置顶会话" : "置顶该会话"}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium transition ${
+                conversation.isPinned
+                  ? "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              <Pin className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{conversation.isPinned ? "已置顶" : "置顶"}</span>
+            </button>
+          )}
+          {conversation.unreadCount > 0 ? (
             <button
               type="button"
               onClick={() => void onMarkConversationRead(conversation)}
@@ -613,6 +734,18 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
               <CheckCheck className="h-3.5 w-3.5 text-blue-600" />
               标为已读
             </button>
+          ) : (
+            onMarkConversationUnread && (
+              <button
+                type="button"
+                onClick={() => void onMarkConversationUnread(conversation)}
+                title="将本会话标为未读"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <Mail className="h-3.5 w-3.5 text-slate-500" />
+                <span className="hidden sm:inline">标为未读</span>
+              </button>
+            )
           )}
           <button
             type="button"
