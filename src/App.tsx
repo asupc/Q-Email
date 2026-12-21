@@ -46,6 +46,7 @@ import {
 } from "./components/ChatConversationPane";
 import { ComposeModal } from "./components/ComposeModal";
 import { ConfirmDialog, type ConfirmDialogOptions } from "./components/ConfirmDialog";
+import { GlobalActivityBar } from "./components/GlobalActivityBar";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
 import { ServerAttachmentsModal } from "./components/ServerAttachmentsModal";
@@ -2776,6 +2777,8 @@ export default function App() {
           onPollIntervalChanged={setPollMinutes}
         />
       )}
+
+      <GlobalActivityBar />
     </div>
   );
 }

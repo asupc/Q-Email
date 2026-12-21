@@ -163,3 +163,17 @@ html.dark[data-skin="graphite"] {
 ::-webkit-scrollbar-thumb:hover {
   background: rgb(var(--skin-500) / 0.55);
 }
+
+@keyframes skin-loading-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.skin-loading-bar {
+  animation: skin-loading-slide 1.2s ease-in-out infinite;
+  will-change: transform;
+}

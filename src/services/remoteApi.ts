@@ -33,6 +33,7 @@ import {
   cacheSearchMessages,
   isOfflineCacheEnabled,
 } from "./offlineCache";
+import { beginActivity, inferActivityLabel } from "./activityTracker";
 
 const KEY_SERVER_URL = "q-email-server-url";
 const KEY_TOKEN = "q-email-auth-token";
@@ -201,6 +202,8 @@ async function apiFetch<T>(
   const controller = new AbortController();
   const timeoutMs = options?.timeoutMs ?? 15000;
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const activityLabel = inferActivityLabel(path, init?.method || "GET");
+  const endActivity = activityLabel ? beginActivity(activityLabel) : null;
   let res: Response;
   try {
     res = await fetch(`${sess.serverUrl}/api/v1${path}`, {
@@ -217,6 +220,7 @@ async function apiFetch<T>(
     throw new OfflineNetworkError(msg);
   } finally {
     window.clearTimeout(timer);
+    endActivity?.();
   }
   if (res.status === 502 || res.status === 503 || res.status === 504) {
     setOfflineState(true);
