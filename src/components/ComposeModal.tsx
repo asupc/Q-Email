@@ -5,6 +5,8 @@ import {
   Italic,
   List,
   ListOrdered,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Save,
   Send,
@@ -275,6 +277,55 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [modalSize, setModalSize] = useState<{ width: number; height: number }>(() => {
+    try {
+      const raw = localStorage.getItem("q-email-compose-size");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { width?: number; height?: number };
+        if (parsed.width && parsed.height) {
+          return {
+            width: Math.max(480, Math.min(window.innerWidth - 32, parsed.width)),
+            height: Math.max(420, Math.min(window.innerHeight - 32, parsed.height)),
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      width: Math.min(720, window.innerWidth - 32),
+      height: Math.min(580, window.innerHeight - 48),
+    };
+  });
+
+  const startResizeModal = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsMaximized(false);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = modalSize.width;
+    const startH = modalSize.height;
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(480, Math.min(window.innerWidth - 24, startW + (ev.clientX - startX)));
+      const nextH = Math.max(420, Math.min(window.innerHeight - 24, startH + (ev.clientY - startY)));
+      setModalSize({ width: nextW, height: nextH });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setModalSize((cur) => {
+        try {
+          localStorage.setItem("q-email-compose-size", JSON.stringify(cur));
+        } catch {
+          // ignore
+        }
+        return cur;
+      });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     void mailApi
@@ -499,7 +550,17 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65"
     >
       <div
-        className={`relative flex w-full max-w-2xl flex-col rounded-xl border bg-white shadow-2xl transition dark:bg-slate-900 ${
+        style={
+          isMaximized
+            ? { width: "calc(100vw - 24px)", height: "calc(100vh - 24px)" }
+            : {
+                width: `${modalSize.width}px`,
+                height: `${modalSize.height}px`,
+                maxWidth: "calc(100vw - 24px)",
+                maxHeight: "calc(100vh - 24px)",
+              }
+        }
+        className={`relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xl dark:bg-slate-900 ${
           isDraggingFiles
             ? "border-2 border-dashed border-blue-500 ring-4 ring-blue-500/20"
             : "border-slate-200 dark:border-slate-700"
@@ -515,7 +576,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               {heading}
@@ -526,19 +587,34 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setIsMaximized((v) => !v)}
+              title={isMaximized ? "还原窗口大小" : "最大化撰写窗口"}
+              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              {isMaximized ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              title="关闭"
+              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <form
           onSubmit={handleSubmit}
           autoComplete="off"
-          className="space-y-2.5 px-5 py-4"
+          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-5 py-4"
         >
           <div className="flex items-center gap-3 border-b border-slate-100 pb-2 dark:border-slate-800">
             <span className="w-14 shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -609,6 +685,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             />
           </div>
 
+          <div className="flex min-h-0 flex-1 flex-col">
           {/* 富文本工具栏 */}
           <div className="flex items-center justify-between rounded-t-md border border-b-0 border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/80">
             <div className="flex items-center gap-1">
@@ -687,8 +764,9 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             contentEditable
             suppressContentEditableWarning
             dangerouslySetInnerHTML={{ __html: initialHtmlRef.current }}
-            className="h-52 overflow-y-auto rounded-b-md border border-slate-200 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100"
+            className="min-h-[140px] flex-1 overflow-y-auto rounded-b-md border border-slate-200 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100"
           />
+          </div>
 
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-1">
@@ -742,6 +820,18 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             </div>
           </div>
         </form>
+
+        {!isMaximized && (
+          <div
+            onMouseDown={startResizeModal}
+            title="拖拽调整撰写窗口大小"
+            className="absolute bottom-0 right-0 z-20 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-slate-400 hover:text-blue-600 dark:text-slate-500 dark:hover:text-blue-400"
+          >
+            <svg viewBox="0 0 10 10" className="h-2.5 w-2.5 fill-current">
+              <path d="M9 1L1 9H3L9 3V1ZM9 5L5 9H7L9 7V5Z" />
+            </svg>
+          </div>
+        )}
       </div>
     </div>
   );
