@@ -42,6 +42,10 @@ impl MailDatabase {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -32000;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS accounts (
@@ -132,6 +136,8 @@ impl MailDatabase {
                 ON messages(thread_id, date_iso ASC);
             CREATE INDEX IF NOT EXISTS idx_messages_date
                 ON messages(date_iso DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_unread
+                ON messages(is_read, account_id, folder_role) WHERE is_read = 0;
 
             CREATE TABLE IF NOT EXISTS app_kv (
                 key TEXT PRIMARY KEY,
@@ -613,19 +619,38 @@ impl MailDatabase {
     }
 
     pub fn search_messages(&self, query: &str, limit: i64) -> Result<Vec<EmailMessage>> {
+        self.search_messages_with_options(query, limit, true)
+    }
+
+    pub fn search_messages_with_options(
+        &self,
+        query: &str,
+        limit: i64,
+        include_body: bool,
+    ) -> Result<Vec<EmailMessage>> {
         let q = query.trim();
         if q.is_empty() {
-            return self.list_messages(None, "inbox", limit);
+            return self.list_messages_paged(None, "inbox", limit, 0, include_body);
         }
         let conn = self.conn.lock().expect("db mutex poisoned");
         let char_count = q.chars().count();
+        let body_cols_m = if include_body {
+            "m.body_text, m.body_html"
+        } else {
+            "'' AS body_text, NULL AS body_html"
+        };
+        let body_cols = if include_body {
+            "body_text, body_html"
+        } else {
+            "'' AS body_text, NULL AS body_html"
+        };
         if char_count >= 3 {
             let escaped = format!("\"{}\"", q.replace('"', "\"\""));
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 r#"
                 SELECT m.id, m.account_id, m.folder_role, m.uid, m.message_id_header, m.thread_id,
                        m.subject, m.from_name, m.from_email, m.to_recipients, m.cc_recipients,
-                       m.snippet, m.body_text, m.body_html, m.date_iso, m.is_read, m.is_starred,
+                       m.snippet, {}, m.date_iso, m.is_read, m.is_starred,
                        m.has_attachments, m.attachments_json
                 FROM messages_fts f
                 JOIN messages m ON m.id = f.message_pk
@@ -633,7 +658,9 @@ impl MailDatabase {
                 ORDER BY m.date_iso DESC
                 LIMIT ?2
                 "#,
-            )?;
+                body_cols_m
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map(params![escaped, limit], map_message_row)?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -641,18 +668,20 @@ impl MailDatabase {
         }
 
         let like = format!("%{}%", q);
-        let mut stmt = conn.prepare(
+        let sql = format!(
             r#"
             SELECT id, account_id, folder_role, uid, message_id_header, thread_id,
                    subject, from_name, from_email, to_recipients, cc_recipients,
-                   snippet, body_text, body_html, date_iso, is_read, is_starred,
+                   snippet, {}, date_iso, is_read, is_starred,
                    has_attachments, attachments_json
             FROM messages
             WHERE subject LIKE ?1 OR from_name LIKE ?1 OR from_email LIKE ?1 OR body_text LIKE ?1
             ORDER BY date_iso DESC
             LIMIT ?2
             "#,
-        )?;
+            body_cols
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![like, limit], map_message_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1108,7 +1137,7 @@ impl MailDatabase {
     pub fn list_contacts(&self, limit: i64) -> Result<Vec<ContactItem>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT from_name, from_email, to_recipients, cc_recipients FROM messages",
+            "SELECT from_name, from_email, to_recipients, cc_recipients FROM messages ORDER BY date_iso DESC LIMIT 3000",
         )?;
         let mut map: std::collections::HashMap<String, (String, i64)> =
             std::collections::HashMap::new();
@@ -1227,12 +1256,21 @@ impl MailDatabase {
 
     /// 高级搜索：支持 from: / to: / subject: / has:attachment / before:YYYY-MM-DD / after:YYYY-MM-DD
     pub fn search_messages_advanced(&self, query: &str, limit: i64) -> Result<Vec<EmailMessage>> {
+        self.search_messages_advanced_with_options(query, limit, true)
+    }
+
+    pub fn search_messages_advanced_with_options(
+        &self,
+        query: &str,
+        limit: i64,
+        include_body: bool,
+    ) -> Result<Vec<EmailMessage>> {
         let q = query.trim();
         let has_operator = ["from:", "to:", "subject:", "has:attachment", "before:", "after:"]
             .iter()
             .any(|op| q.to_ascii_lowercase().contains(op));
         if !has_operator {
-            return self.search_messages(q, limit);
+            return self.search_messages_with_options(q, limit, include_body);
         }
 
         let mut clauses: Vec<String> = Vec::new();
@@ -1284,8 +1322,14 @@ impl MailDatabase {
         if clauses.is_empty() {
             return self.search_messages("", limit);
         }
+        let body_cols = if include_body {
+            "body_text, body_html"
+        } else {
+            "'' AS body_text, NULL AS body_html"
+        };
         let sql = format!(
-            "SELECT id, account_id, folder_role, uid, message_id_header, thread_id,              subject, from_name, from_email, to_recipients, cc_recipients,              snippet, body_text, body_html, date_iso, is_read, is_starred,              has_attachments, attachments_json FROM messages WHERE {} ORDER BY date_iso DESC LIMIT {}",
+            "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, {}, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE {} ORDER BY date_iso DESC LIMIT {}",
+            body_cols,
             clauses.join(" AND "),
             limit.max(1)
         );

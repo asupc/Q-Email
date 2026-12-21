@@ -197,6 +197,7 @@ interface ChatConversationPaneProps {
   onToggleStar: (msg: EmailMessage) => void;
   onDeleteMessage?: (msg: EmailMessage) => void | Promise<void>;
   onDeleteConversation?: (conv: ContactConversation) => void | Promise<void>;
+  onRequestBodies?: (messageIds: string[]) => void;
   onBack?: () => void;
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
@@ -216,6 +217,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onToggleStar,
   onDeleteMessage,
   onDeleteConversation,
+  onRequestBodies,
   onBack,
   onOpenVault,
   onOpenServerLogin,
@@ -233,6 +235,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [plainTextIds, setPlainTextIds] = useState<Set<string>>(new Set());
+  const [visibleCount, setVisibleCount] = useState<number>(20);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [vaultSavingKey, setVaultSavingKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -253,6 +256,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
     setCustomSubject("");
     setAttachments([]);
     setSendMode(defaultSendMode);
+    setVisibleCount(20);
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [conversation?.peerEmail]);
 
@@ -276,6 +280,27 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
     if (!conversation) return "";
     return normalizeReplySubject(conversation.lastMessage.subject);
   }, [conversation]);
+
+  const visibleMessages = useMemo(() => {
+    if (!conversation) return [];
+    const total = conversation.messages.length;
+    if (total <= visibleCount) return conversation.messages;
+    return conversation.messages.slice(total - visibleCount);
+  }, [conversation, visibleCount]);
+
+  const hiddenOlderCount = conversation
+    ? Math.max(0, conversation.messages.length - visibleMessages.length)
+    : 0;
+
+  useEffect(() => {
+    if (!onRequestBodies || visibleMessages.length === 0) return;
+    const missing = visibleMessages
+      .filter((m) => !m.bodyText && !m.bodyHtml)
+      .map((m) => m.id);
+    if (missing.length > 0) {
+      onRequestBodies(missing);
+    }
+  }, [visibleMessages, onRequestBodies]);
 
   if (!conversation) {
     return (
@@ -587,11 +612,31 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
         </div>
       )}
 
-      {/* 聊天气泡流 */}
+      {/* 聊天气泡流（默认展示最新 20 封，按需加载更早历史） */}
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
-        {conversation.messages.map((msg, idx) => {
+        {hiddenOlderCount > 0 && (
+          <div className="flex items-center justify-center gap-2 pb-1">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((c) => c + 20)}
+              className="rounded-full border border-slate-200 bg-white px-3.5 py-1 text-[11px] font-medium text-blue-600 shadow-sm transition hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-400 dark:hover:bg-slate-800"
+            >
+              加载更早的 {Math.min(20, hiddenOlderCount)} 封（还有 {hiddenOlderCount} 封历史）
+            </button>
+            {hiddenOlderCount > 20 && (
+              <button
+                type="button"
+                onClick={() => setVisibleCount(conversation.messages.length)}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] text-slate-500 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800"
+              >
+                全部展开
+              </button>
+            )}
+          </div>
+        )}
+        {visibleMessages.map((msg, idx) => {
           const mine = isOutgoingMessage(msg, accountMap);
-          const prev = idx > 0 ? conversation.messages[idx - 1] : null;
+          const prev = idx > 0 ? visibleMessages[idx - 1] : null;
           const showSubject =
             !prev || prev.subject.trim() !== msg.subject.trim();
           const showPlain = defaultPlainMode ? !plainTextIds.has(msg.id) : plainTextIds.has(msg.id);

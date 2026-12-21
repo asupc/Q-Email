@@ -619,18 +619,22 @@ async fn api_list_thread_messages(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SearchQuery {
     q: String,
     limit: Option<i64>,
+    include_body: Option<bool>,
 }
 
 async fn api_search_messages(
     State(state): State<Arc<ServerState>>,
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Vec<EmailMessage>> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 300);
+    let include_body = q.include_body.unwrap_or(true);
     state
         .db
-        .search_messages_advanced(&q.q, q.limit.unwrap_or(150))
+        .search_messages_advanced_with_options(&q.q, limit, include_body)
         .map(Json)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }

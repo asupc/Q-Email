@@ -100,6 +100,7 @@ export default function App() {
   });
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [listRenderLimit, setListRenderLimit] = useState<number>(60);
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [flushingOutbox, setFlushingOutbox] = useState(false);
@@ -620,9 +621,11 @@ export default function App() {
   useEffect(() => {
     if (!clientReady) return;
     if (clientOnlyBuild && !remoteSession && !isOfflineReadOnlyMode()) return;
+    setListRenderLimit(60);
+    const delay = searchQuery.trim() ? 280 : 0;
     const timer = setTimeout(() => {
       void loadMessages(selectedAccountId, folderRole, searchQuery).catch(() => {});
-    }, 150);
+    }, delay);
     return () => clearTimeout(timer);
   }, [clientReady, clientOnlyBuild, remoteSession, selectedAccountId, folderRole, searchQuery, loadMessages]);
 
@@ -682,19 +685,15 @@ export default function App() {
     };
   }, [activeMessage?.id, activeMessage?.bodyText, activeMessage?.bodyHtml]);
 
-  // 会话模式按需批量拉取当前打开联系人会话中尚未加载正文的邮件
-  useEffect(() => {
-    if (viewMode !== "chat" || !activeConversation) return;
-    const missingIds = activeConversation.messages
-      .filter((m) => !m.bodyText && !m.bodyHtml && !bodyFetchingIdsRef.current.has(m.id))
-      .map((m) => m.id);
+  // 会话模式按需批量拉取当前可见气泡中尚未加载正文的邮件
+  const handleRequestChatBodies = useCallback((ids: string[]) => {
+    const missingIds = ids.filter((id) => !bodyFetchingIdsRef.current.has(id));
     if (missingIds.length === 0) return;
     missingIds.forEach((id) => bodyFetchingIdsRef.current.add(id));
-    let cancelled = false;
     void mailApi
       .getMessagesByIds(missingIds)
       .then((fullList) => {
-        if (cancelled || fullList.length === 0) return;
+        if (fullList.length === 0) return;
         const fullMap = new Map(fullList.map((m) => [m.id, m]));
         setChatMessages((prev) =>
           prev.map((m) => {
@@ -713,10 +712,7 @@ export default function App() {
       .finally(() => {
         missingIds.forEach((id) => bodyFetchingIdsRef.current.delete(id));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewMode, activeConversation?.peerEmail, activeConversation?.messages.length]);
+  }, []);
 
   const handleMarkConversationRead = async (conv: ContactConversation) => {
     const unreadIds = conv.messages
@@ -1530,7 +1526,17 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80">
+            <div
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 220) {
+                  setListRenderLimit((cur) =>
+                    cur < visibleMessages.length ? cur + 60 : cur
+                  );
+                }
+              }}
+              className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80"
+            >
               {viewMode === "chat" ? (
                 contactConversations.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-slate-400">
@@ -1641,7 +1647,7 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                visibleMessages.map((msg) => {
+                visibleMessages.slice(0, listRenderLimit).map((msg) => {
                   const active = msg.id === selectedMessageId;
                   const acc = accountMap.get(msg.accountId);
                   const pinned = pinnedIds.has(msg.id);
@@ -1753,6 +1759,7 @@ export default function App() {
                 onToggleStar={(msg) => void handleToggleStar(msg)}
                 onDeleteMessage={(msg) => void handleDelete(msg)}
                 onDeleteConversation={(conv) => void handleDeleteConversation(conv)}
+                onRequestBodies={handleRequestChatBodies}
                 defaultPlainMode={chatDefaultPlain}
                 defaultSendMode={chatSendMode}
                 defaultRemoteImages={autoRemoteImages}

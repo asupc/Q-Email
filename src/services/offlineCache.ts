@@ -109,6 +109,7 @@ function touchLastSyncedAt(serverUrl: string): void {
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+const memMessagesByServer = new Map<string, Map<string, EmailMessage>>();
 
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") {
@@ -212,6 +213,7 @@ export async function cacheMessages(
   if (!db) return;
   try {
     const norm = normalizeServer(serverUrl);
+    const memMap = await ensureServerMemMap(norm);
     const now = new Date().toISOString();
     const tx = db.transaction(STORE_MESSAGES, "readwrite");
     const store = tx.objectStore(STORE_MESSAGES);
@@ -220,20 +222,16 @@ export async function cacheMessages(
       const isSummaryOnly = !message.bodyText && !message.bodyHtml;
       let mergedMessage = message;
       if (isSummaryOnly) {
-        const existing = (await reqToPromise(store.get(id))) as
-          | MessageEntry
-          | undefined;
-        if (
-          existing &&
-          (existing.message.bodyText || existing.message.bodyHtml)
-        ) {
+        const prev = memMap.get(message.id);
+        if (prev && (prev.bodyText || prev.bodyHtml)) {
           mergedMessage = {
             ...message,
-            bodyText: existing.message.bodyText,
-            bodyHtml: existing.message.bodyHtml,
+            bodyText: prev.bodyText,
+            bodyHtml: prev.bodyHtml,
           };
         }
       }
+      memMap.set(message.id, mergedMessage);
       const entry: MessageEntry = {
         id,
         serverUrl: norm,
@@ -255,17 +253,8 @@ export async function cacheGetMessage(
   messageId: string
 ): Promise<EmailMessage | null> {
   if (!serverUrl || !messageId) return null;
-  const db = await openCacheDb();
-  if (!db) return null;
-  try {
-    const tx = db.transaction(STORE_MESSAGES, "readonly");
-    const entry = (await reqToPromise(
-      tx.objectStore(STORE_MESSAGES).get(makeMsgId(serverUrl, messageId))
-    )) as MessageEntry | undefined;
-    return entry ? entry.message : null;
-  } catch {
-    return null;
-  }
+  const memMap = await ensureServerMemMap(serverUrl);
+  return memMap.get(messageId) ?? null;
 }
 
 export async function cacheGetMessagesByIds(
@@ -273,22 +262,13 @@ export async function cacheGetMessagesByIds(
   messageIds: string[]
 ): Promise<EmailMessage[]> {
   if (!serverUrl || messageIds.length === 0) return [];
-  const db = await openCacheDb();
-  if (!db) return [];
-  try {
-    const tx = db.transaction(STORE_MESSAGES, "readonly");
-    const store = tx.objectStore(STORE_MESSAGES);
-    const out: EmailMessage[] = [];
-    for (const id of messageIds) {
-      const entry = (await reqToPromise(
-        store.get(makeMsgId(serverUrl, id))
-      )) as MessageEntry | undefined;
-      if (entry) out.push(entry.message);
-    }
-    return out;
-  } catch {
-    return [];
+  const memMap = await ensureServerMemMap(serverUrl);
+  const out: EmailMessage[] = [];
+  for (const id of messageIds) {
+    const m = memMap.get(id);
+    if (m) out.push(m);
   }
+  return out;
 }
 
 export async function cachePruneMissingInFolder(
@@ -302,23 +282,39 @@ export async function cachePruneMissingInFolder(
   if (!db) return;
   try {
     const norm = normalizeServer(serverUrl);
-    const tx = db.transaction(STORE_MESSAGES, "readwrite");
-    const store = tx.objectStore(STORE_MESSAGES);
-    const index = store.index("serverUrl");
-    const entries = (await reqToPromise(index.getAll(norm))) as MessageEntry[];
-    for (const entry of entries) {
-      const m = entry.message;
+    const memMap = await ensureServerMemMap(norm);
+    const toDeleteIds: string[] = [];
+    const toUnstar: EmailMessage[] = [];
+    for (const m of memMap.values()) {
       if (accountId && m.accountId !== accountId) continue;
       const inFolder =
         folderRole === "starred" ? m.isStarred : m.folderRole === folderRole;
       if (inFolder && !validIds.has(m.id)) {
         if (folderRole === "starred") {
-          entry.message = { ...m, isStarred: false };
-          store.put(entry);
+          const updated = { ...m, isStarred: false };
+          memMap.set(m.id, updated);
+          toUnstar.push(updated);
         } else {
-          store.delete(entry.id);
+          memMap.delete(m.id);
+          toDeleteIds.push(m.id);
         }
       }
+    }
+    if (toDeleteIds.length === 0 && toUnstar.length === 0) return;
+    const tx = db.transaction(STORE_MESSAGES, "readwrite");
+    const store = tx.objectStore(STORE_MESSAGES);
+    const now = new Date().toISOString();
+    for (const mid of toDeleteIds) {
+      store.delete(makeMsgId(norm, mid));
+    }
+    for (const m of toUnstar) {
+      store.put({
+        id: makeMsgId(norm, m.id),
+        serverUrl: norm,
+        messageId: m.id,
+        message: m,
+        updatedAt: now,
+      });
     }
     await txDone(tx);
   } catch {
@@ -326,22 +322,38 @@ export async function cachePruneMissingInFolder(
   }
 }
 
+async function ensureServerMemMap(
+  serverUrl: string
+): Promise<Map<string, EmailMessage>> {
+  const norm = normalizeServer(serverUrl);
+  const existing = memMessagesByServer.get(norm);
+  if (existing) return existing;
+  const map = new Map<string, EmailMessage>();
+  const db = await openCacheDb();
+  if (db) {
+    try {
+      const tx = db.transaction(STORE_MESSAGES, "readonly");
+      const index = tx.objectStore(STORE_MESSAGES).index("serverUrl");
+      const entries = (await reqToPromise(
+        index.getAll(norm)
+      )) as MessageEntry[];
+      for (const e of entries) {
+        map.set(e.message.id, e.message);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  memMessagesByServer.set(norm, map);
+  return map;
+}
+
 async function listAllMessagesForServer(
   serverUrl: string
 ): Promise<EmailMessage[]> {
-  const db = await openCacheDb();
-  if (!db) return [];
-  try {
-    const norm = normalizeServer(serverUrl);
-    const tx = db.transaction(STORE_MESSAGES, "readonly");
-    const index = tx.objectStore(STORE_MESSAGES).index("serverUrl");
-    const entries = (await reqToPromise(
-      index.getAll(norm)
-    )) as MessageEntry[];
-    return entries.map((e) => e.message);
-  } catch {
-    return [];
-  }
+  if (!serverUrl) return [];
+  const map = await ensureServerMemMap(serverUrl);
+  return Array.from(map.values());
 }
 
 export async function cacheListMessages(
@@ -432,6 +444,8 @@ export async function cachePatchMessage(
       existing.message = { ...existing.message, ...patch };
       existing.updatedAt = new Date().toISOString();
       store.put(existing);
+      const mem = memMessagesByServer.get(normalizeServer(serverUrl));
+      if (mem) mem.set(messageId, existing.message);
     }
     await txDone(tx);
   } catch {
@@ -447,6 +461,8 @@ export async function cacheRemoveMessage(
   const db = await openCacheDb();
   if (!db) return;
   try {
+    const mem = memMessagesByServer.get(normalizeServer(serverUrl));
+    if (mem) mem.delete(messageId);
     const tx = db.transaction(STORE_MESSAGES, "readwrite");
     tx.objectStore(STORE_MESSAGES).delete(makeMsgId(serverUrl, messageId));
     await txDone(tx);
@@ -568,6 +584,11 @@ export async function hasOfflineCache(serverUrl?: string): Promise<boolean> {
 }
 
 export async function clearOfflineCache(serverUrl?: string): Promise<void> {
+  if (serverUrl) {
+    memMessagesByServer.delete(normalizeServer(serverUrl));
+  } else {
+    memMessagesByServer.clear();
+  }
   const db = await openCacheDb();
   const norm = serverUrl ? normalizeServer(serverUrl) : "";
   try {

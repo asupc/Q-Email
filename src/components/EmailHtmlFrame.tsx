@@ -30,18 +30,42 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
   showThemeToggle = true,
   compact = false,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [contentHeight, setContentHeight] = useState<number>(compact ? 120 : 240);
   const [expanded, setExpanded] = useState(false);
   const [forceLight, setForceLight] = useState(false);
+  const [shouldRenderFrame, setShouldRenderFrame] = useState<boolean>(!compact);
 
   useEffect(() => {
     setExpanded(false);
   }, [html]);
 
+  // 紧凑模式（如长会话流）使用 IntersectionObserver 懒挂载 iframe，避免同时渲染数十个沙箱卡顿
+  useEffect(() => {
+    if (!compact || shouldRenderFrame) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setShouldRenderFrame(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setShouldRenderFrame(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "320px 0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [compact, shouldRenderFrame]);
+
   const effectiveDark = darkMode && !forceLight;
 
   const sanitizedBody = useMemo(() => {
+    if (!shouldRenderFrame) return "";
     const clean = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true },
       FORBID_TAGS: [
@@ -72,9 +96,10 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
       /<img\b[^>]*\bsrc=["']https?:\/\/[^"']+["'][^>]*>/gi,
       `<span style="display:inline-block;padding:2px 8px;border:1px dashed ${badgeBorder};background:${badgeBg};color:${badgeColor};border-radius:4px;font-size:12px;">[已拦截外部图片]</span>`
     );
-  }, [html, allowRemoteImages, effectiveDark]);
+  }, [html, allowRemoteImages, effectiveDark, shouldRenderFrame]);
 
   const srcDoc = useMemo(() => {
+    if (!shouldRenderFrame) return "";
     const baseFontPx = FONT_PX_MAP[fontSize] ?? 14.5;
     const pad = compact ? "10px 12px" : "6px 4px";
     const darkCss = effectiveDark
@@ -186,7 +211,7 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
 </style>
 </body>
 </html>`;
-  }, [sanitizedBody, effectiveDark, fontSize, compact]);
+  }, [sanitizedBody, effectiveDark, fontSize, compact, shouldRenderFrame]);
 
   const measureHeight = useCallback(() => {
     const iframe = iframeRef.current;
@@ -256,6 +281,7 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
 
   return (
     <div
+      ref={containerRef}
       className={`relative w-full overflow-hidden rounded-lg border transition-colors ${
         effectiveDark
           ? "border-slate-700/80 bg-slate-900"
@@ -289,14 +315,20 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
         className="relative w-full overflow-hidden"
         style={{ height: `${displayHeight}px` }}
       >
-        <iframe
-          ref={iframeRef}
-          title="邮件 HTML 正文"
-          srcDoc={srcDoc}
-          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          className="block w-full border-0"
-          style={{ height: `${contentHeight}px` }}
-        />
+        {shouldRenderFrame ? (
+          <iframe
+            ref={iframeRef}
+            title="邮件 HTML 正文"
+            srcDoc={srcDoc}
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            className="block w-full border-0"
+            style={{ height: `${contentHeight}px` }}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+            滚动至此处自动渲染邮件正文...
+          </div>
+        )}
 
         {isCollapsed && (
           <div

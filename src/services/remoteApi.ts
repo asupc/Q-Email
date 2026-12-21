@@ -534,7 +534,7 @@ export const remoteMailApi = {
     readWithCache(
       () =>
         apiFetch<EmailMessage[]>(
-          `/messages/search?q=${encodeURIComponent(query)}&limit=150`
+          `/messages/search?q=${encodeURIComponent(query)}&limit=100&includeBody=false`
         ),
       (server, data) => cacheMessages(server, data),
       (server) => cacheSearchMessages(server, query)
