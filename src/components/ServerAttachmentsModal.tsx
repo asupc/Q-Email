@@ -22,6 +22,7 @@ import type { SavedAttachmentItem } from "../types/mail";
 interface ServerAttachmentsModalProps {
   onClose: () => void;
   onOpenServerLogin: () => void;
+  embedded?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -46,6 +47,7 @@ function readFileAsBase64(file: File): Promise<string> {
 export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
   onClose,
   onOpenServerLogin,
+  embedded = false,
 }) => {
   const session = getRemoteSession();
   const [items, setItems] = useState<SavedAttachmentItem[]>([]);
@@ -177,26 +179,32 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
     setConfirmDeleteItem(item);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-6">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-        {/* 头部 */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <HardDrive className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                服务器附件库
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {session
-                  ? `已连接 ${session.serverUrl} · 共 ${items.length} 个文件（${formatBytes(totalBytes)}）`
-                  : "未连接私有服务器"}
-              </p>
-            </div>
+  const panel = (
+    <div
+      className={
+        embedded
+          ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+          : "flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      }
+    >
+      {/* 头部 */}
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
+            <HardDrive className="h-4 w-4" />
           </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              服务器附件库
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {session
+                ? `已连接 ${session.serverUrl} · 共 ${items.length} 个文件（${formatBytes(totalBytes)}）`
+                : "未连接私有服务器"}
+            </p>
+          </div>
+        </div>
+        {!embedded && (
           <button
             type="button"
             onClick={onClose}
@@ -204,7 +212,8 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
+        )}
+      </div>
 
         {!session ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
@@ -416,8 +425,11 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
             </div>
           </>
         )}
-      </div>
+    </div>
+  );
 
+  const overlays = (
+    <>
       {/* 在线预览弹窗 */}
       {preview && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 sm:p-6">
@@ -471,6 +483,22 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
           }}
         />
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {panel}
+        {overlays}
+      </>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-6">
+      {panel}
+      {overlays}
     </div>
   );
 };

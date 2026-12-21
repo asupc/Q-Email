@@ -36,6 +36,7 @@ import { getRemoteSession, isOfflineMode } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
 import { AddAccountModal } from "./AddAccountModal";
 import { ConfirmDialog, type ConfirmDialogOptions } from "./ConfirmDialog";
+import { ServerAttachmentsModal } from "./ServerAttachmentsModal";
 import { THEME_SKINS, type ThemeSkinId } from "../styles/themeSkins";
 import type { Account, AuthMethod, NewAccountInput, ProviderPreset } from "../types/mail";
 
@@ -70,11 +71,11 @@ interface AccountSettingsModalProps {
   onLockNow?: () => void;
   onOpenRules?: () => void;
   onOpenServerLogin?: () => void;
-  onOpenVault?: () => void;
   initialShowAddAccount?: boolean;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab = "accounts" | "appearance" | "sync" | "server" | "security";
+export type SettingsTab = "accounts" | "appearance" | "sync" | "server" | "vault" | "security";
 
 const AUTH_LABEL: Record<AuthMethod, string> = {
   password: "账号密码直连",
@@ -89,6 +90,7 @@ const TABS: { id: SettingsTab; label: string; icon: React.ComponentType<{ classN
   { id: "appearance", label: "外观与阅读", icon: Palette },
   { id: "sync", label: "同步与通知", icon: Bell },
   { id: "server", label: "服务器与缓存", icon: Database },
+  { id: "vault", label: "服务器附件库", icon: HardDrive },
   { id: "security", label: "安全与系统", icon: ShieldCheck },
 ];
 
@@ -108,10 +110,10 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   onLockNow,
   onOpenRules,
   onOpenServerLogin,
-  onOpenVault,
   initialShowAddAccount = false,
+  initialTab = "accounts",
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("accounts");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [showAddForm, setShowAddForm] = useState<boolean>(initialShowAddAccount);
   const [confirmState, setConfirmState] = useState<{
     options: ConfirmDialogOptions;
@@ -475,7 +477,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             })}
           </aside>
 
-          <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+          <div
+            className={
+              activeTab === "vault"
+                ? "flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4"
+                : "flex-1 space-y-3 overflow-y-auto px-5 py-4"
+            }
+          >
             {feedback && (
               <div
                 className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs ${
@@ -1150,19 +1158,14 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      {onOpenVault && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onOpenVault();
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                        >
-                          <HardDrive className="h-3.5 w-3.5" />
-                          服务器附件库
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("vault")}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        <HardDrive className="h-3.5 w-3.5" />
+                        查看附件库
+                      </button>
                       {onOpenServerLogin && (
                         <button
                           type="button"
@@ -1247,6 +1250,18 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* Tab: 服务器附件库（内嵌直看，不再弹窗） */}
+            {activeTab === "vault" && (
+              <ServerAttachmentsModal
+                embedded
+                onClose={onClose}
+                onOpenServerLogin={() => {
+                  onClose();
+                  onOpenServerLogin?.();
+                }}
+              />
             )}
 
             {/* Tab 5: 安全与系统 */}

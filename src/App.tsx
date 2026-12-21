@@ -35,7 +35,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { AccountSettingsModal, type AppSettingsSnapshot, type ReadingFontSize } from "./components/AccountSettingsModal";
+import { AccountSettingsModal, type AppSettingsSnapshot, type ReadingFontSize, type SettingsTab } from "./components/AccountSettingsModal";
 import { THEME_SKINS, applyThemeSkin, isValidThemeSkin, loadSavedThemeSkin, type ThemeSkinId } from "./styles/themeSkins";
 import { AddAccountModal } from "./components/AddAccountModal";
 import {
@@ -49,7 +49,6 @@ import { ConfirmDialog, type ConfirmDialogOptions } from "./components/ConfirmDi
 import { GlobalActivityBar } from "./components/GlobalActivityBar";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
-import { ServerAttachmentsModal } from "./components/ServerAttachmentsModal";
 import { ServerLoginModal } from "./components/ServerLoginModal";
 import {
   getRemoteSession,
@@ -200,7 +199,7 @@ export default function App() {
   const [showRules, setShowRules] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [showServerLogin, setShowServerLogin] = useState(false);
-  const [showServerAttachments, setShowServerAttachments] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("accounts");
   const [mandatoryServerLogin, setMandatoryServerLogin] = useState(false);
   const [clientOnlyBuild, setClientOnlyBuild] = useState<boolean>(() => isClientOnlyBuild());
   const [clientReady, setClientReady] = useState(false);
@@ -1655,7 +1654,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowServerAttachments(true)}
+            onClick={() => { setSettingsInitialTab("vault"); setShowAccountSettings(true); }}
             title="服务器附件库（查询、上传与下载已保存附件）"
             className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
           >
@@ -2555,7 +2554,7 @@ export default function App() {
                 darkMode={darkMode}
                 fontSize={readingFontSize}
                 onBack={() => setMobilePane("list")}
-                onOpenVault={() => setShowServerAttachments(true)}
+                onOpenVault={() => { setSettingsInitialTab("vault"); setShowAccountSettings(true); }}
                 onOpenServerLogin={() => setShowServerLogin(true)}
               />
             ) : (
@@ -2577,7 +2576,7 @@ export default function App() {
                 fontSize={readingFontSize}
                 snoozeHours={snoozeHours}
                 onBack={() => setMobilePane("list")}
-                onOpenVault={() => setShowServerAttachments(true)}
+                onOpenVault={() => { setSettingsInitialTab("vault"); setShowAccountSettings(true); }}
                 onOpenServerLogin={() => setShowServerLogin(true)}
               />
             )}
@@ -2667,13 +2666,6 @@ export default function App() {
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
 
-      {showServerAttachments && (
-        <ServerAttachmentsModal
-          onClose={() => setShowServerAttachments(false)}
-          onOpenServerLogin={() => setShowServerLogin(true)}
-        />
-      )}
-
       {showServerLogin && (
         <ServerLoginModal
           mandatory={mandatoryServerLogin}
@@ -2742,6 +2734,7 @@ export default function App() {
           accounts={accounts}
           providers={providers}
           initialShowAddAccount={settingsStartWithAdd}
+          initialTab={settingsInitialTab}
           onSubmitNewAccount={handleAddAccount}
           onBackupAccountMbox={handleExportAccountMbox}
           settings={{
@@ -2762,10 +2755,10 @@ export default function App() {
           }}
           onOpenRules={() => setShowRules(true)}
           onOpenServerLogin={() => setShowServerLogin(true)}
-          onOpenVault={() => setShowServerAttachments(true)}
           onClose={() => {
             setShowAccountSettings(false);
             setSettingsStartWithAdd(false);
+            setSettingsInitialTab("accounts");
           }}
           onAddAccount={() => setShowAddAccount(true)}
           onDeleteAccount={handleDeleteAccount}
