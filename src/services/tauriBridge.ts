@@ -240,6 +240,32 @@ const localMailApi = {
     }
   },
 
+  async listMessagesCached(
+    _accountId: string | null,
+    _folderRole: string
+  ): Promise<EmailMessage[]> {
+    return [];
+  },
+
+  async listMessagesChunked(
+    accountId: string | null,
+    folderRole: string,
+    options?: {
+      firstChunkSize?: number;
+      chunkSize?: number;
+      maxTotal?: number;
+      onChunk?: (
+        accumulated: EmailMessage[],
+        meta: { offset: number; hasMore: boolean }
+      ) => void;
+      signal?: AbortSignal;
+    }
+  ): Promise<EmailMessage[]> {
+    const list = await this.listMessages(accountId, folderRole);
+    options?.onChunk?.(list, { offset: 0, hasMore: false });
+    return list;
+  },
+
   async listMessages(
     accountId: string | null,
     folderRole: string
@@ -256,6 +282,17 @@ const localMailApi = {
       if (folderRole === "starred") return m.isStarred;
       return m.folderRole === folderRole;
     });
+  },
+
+  async getMessageDetail(messageId: string): Promise<EmailMessage> {
+    const found = previewMessages.find((m) => m.id === messageId);
+    if (found) return found;
+    throw new Error("未找到邮件正文");
+  },
+
+  async getMessagesByIds(messageIds: string[]): Promise<EmailMessage[]> {
+    const set = new Set(messageIds);
+    return previewMessages.filter((m) => set.has(m.id));
   },
 
   async listThreadMessages(threadId: string): Promise<EmailMessage[]> {

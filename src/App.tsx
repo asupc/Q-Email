@@ -306,49 +306,200 @@ export default function App() {
     }
   }, []);
 
+  const selectedMessageIdRef = useRef<string | null>(selectedMessageId);
+  selectedMessageIdRef.current = selectedMessageId;
+  const listAbortRef = useRef<AbortController | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const bodyFetchingIdsRef = useRef<Set<string>>(new Set());
+
+  const mergeWithLoadedBodies = useCallback(
+    (incoming: EmailMessage[], existing: EmailMessage[]): EmailMessage[] => {
+      if (existing.length === 0) return incoming;
+      const existingMap = new Map(existing.map((m) => [m.id, m]));
+      return incoming.map((m) => {
+        if (m.bodyText || m.bodyHtml) return m;
+        const old = existingMap.get(m.id);
+        if (old && (old.bodyText || old.bodyHtml)) {
+          return { ...m, bodyText: old.bodyText, bodyHtml: old.bodyHtml };
+        }
+        return m;
+      });
+    },
+    []
+  );
+
+  const hasListChanged = useCallback(
+    (prev: EmailMessage[], next: EmailMessage[]): boolean => {
+      if (prev.length !== next.length) return true;
+      for (let i = 0; i < prev.length; i += 1) {
+        const a = prev[i];
+        const b = next[i];
+        if (
+          a.id !== b.id ||
+          a.isRead !== b.isRead ||
+          a.isStarred !== b.isStarred ||
+          a.folderRole !== b.folderRole ||
+          a.dateIso !== b.dateIso ||
+          a.subject !== b.subject ||
+          a.snippet !== b.snippet ||
+          a.hasAttachments !== b.hasAttachments ||
+          a.attachments.length !== b.attachments.length ||
+          Boolean(a.bodyText || a.bodyHtml) !== Boolean(b.bodyText || b.bodyHtml)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+    []
+  );
+
+  const loadChatMessages = useCallback(
+    async (accId: string | null) => {
+      chatAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      chatAbortRef.current = ctrl;
+
+      // 1. 优先展示本地 IndexedDB 缓存（零等待）
+      const [cachedInbox, cachedSent] = await Promise.all([
+        mailApi.listMessagesCached(accId, "inbox"),
+        mailApi.listMessagesCached(accId, "sent"),
+      ]);
+      if (ctrl.signal.aborted) return;
+      if (cachedInbox.length > 0 || cachedSent.length > 0) {
+        const mergedCache = new Map<string, EmailMessage>();
+        for (const m of [...cachedInbox, ...cachedSent]) mergedCache.set(m.id, m);
+        const sortedCache = Array.from(mergedCache.values()).sort((a, b) =>
+          b.dateIso.localeCompare(a.dateIso)
+        );
+        setChatMessages((prev) => {
+          const next = mergeWithLoadedBodies(sortedCache, prev);
+          return hasListChanged(prev, next) ? next : prev;
+        });
+      }
+
+      // 2. 分块请求服务器摘要（includeBody=false），仅当有更新时刷新界面
+      let latestInbox: EmailMessage[] = cachedInbox;
+      let latestSent: EmailMessage[] = cachedSent;
+      const pushMergedIfChanged = () => {
+        if (ctrl.signal.aborted) return;
+        const map = new Map<string, EmailMessage>();
+        for (const m of [...latestInbox, ...latestSent]) map.set(m.id, m);
+        const sorted = Array.from(map.values()).sort((a, b) =>
+          b.dateIso.localeCompare(a.dateIso)
+        );
+        setChatMessages((prev) => {
+          const next = mergeWithLoadedBodies(sorted, prev);
+          return hasListChanged(prev, next) ? next : prev;
+        });
+      };
+
+      await Promise.all([
+        mailApi.listMessagesChunked(accId, "inbox", {
+          firstChunkSize: 50,
+          chunkSize: 100,
+          maxTotal: 500,
+          signal: ctrl.signal,
+          onChunk: (acc) => {
+            latestInbox = acc;
+            pushMergedIfChanged();
+          },
+        }),
+        mailApi.listMessagesChunked(accId, "sent", {
+          firstChunkSize: 50,
+          chunkSize: 100,
+          maxTotal: 500,
+          signal: ctrl.signal,
+          onChunk: (acc) => {
+            latestSent = acc;
+            pushMergedIfChanged();
+          },
+        }),
+      ]);
+    },
+    [mergeWithLoadedBodies, hasListChanged]
+  );
+
   const loadMessages = useCallback(
     async (accId: string | null, role: string, query: string) => {
-      const list = query.trim()
-        ? await mailApi.searchMessages(query)
-        : await mailApi.listMessages(accId, role);
-      setMessages(list);
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       setCheckedIds(new Set());
-      if (list.length > 0 && !list.some((m) => m.id === selectedMessageId)) {
-        setSelectedMessageId(list[0].id);
-      } else if (list.length === 0) {
+
+      if (query.trim()) {
+        const list = await mailApi.searchMessages(query);
+        if (ctrl.signal.aborted) return;
+        setMessages((prev) => {
+          const next = mergeWithLoadedBodies(list, prev);
+          return hasListChanged(prev, next) ? next : prev;
+        });
+        const curSel = selectedMessageIdRef.current;
+        if (list.length > 0 && !list.some((m) => m.id === curSel)) {
+          setSelectedMessageId(list[0].id);
+        } else if (list.length === 0) {
+          setSelectedMessageId(null);
+        }
+        await refreshCountsAndPins(accId);
+        return;
+      }
+
+      // 1. 优先加载本地 IndexedDB 缓存立即呈现
+      const cached = await mailApi.listMessagesCached(accId, role);
+      if (ctrl.signal.aborted) return;
+      if (cached.length > 0) {
+        setMessages((prev) => {
+          const next = mergeWithLoadedBodies(cached, prev);
+          return hasListChanged(prev, next) ? next : prev;
+        });
+        const curSel = selectedMessageIdRef.current;
+        if (!cached.some((m) => m.id === curSel)) {
+          setSelectedMessageId(cached[0].id);
+        }
+      }
+
+      // 2. 分块请求服务端最新摘要，仅当数据有变化时更新 UI
+      const finalList = await mailApi.listMessagesChunked(accId, role, {
+        firstChunkSize: 50,
+        chunkSize: 100,
+        maxTotal: 500,
+        signal: ctrl.signal,
+        onChunk: (accumulated) => {
+          if (ctrl.signal.aborted) return;
+          setMessages((prev) => {
+            const next = mergeWithLoadedBodies(accumulated, prev);
+            return hasListChanged(prev, next) ? next : prev;
+          });
+          const curSel = selectedMessageIdRef.current;
+          if (accumulated.length > 0 && !accumulated.some((m) => m.id === curSel)) {
+            setSelectedMessageId(accumulated[0].id);
+          }
+        },
+      });
+      if (ctrl.signal.aborted) return;
+
+      if (finalList.length === 0) {
+        setMessages((prev) => (prev.length === 0 ? prev : []));
         setSelectedMessageId(null);
       }
+
       if (viewMode === "chat") {
-        const [inboxList, sentList] = await Promise.all([
-          mailApi.listMessages(accId, "inbox"),
-          mailApi.listMessages(accId, "sent"),
-        ]);
-        const merged = new Map<string, EmailMessage>();
-        for (const m of [...inboxList, ...sentList]) merged.set(m.id, m);
-        setChatMessages(Array.from(merged.values()));
+        void loadChatMessages(accId).catch(() => {});
       }
       await refreshCountsAndPins(accId);
     },
-    [selectedMessageId, refreshCountsAndPins, viewMode]
+    [refreshCountsAndPins, viewMode, mergeWithLoadedBodies, hasListChanged, loadChatMessages]
   );
 
   useEffect(() => {
     if (viewMode !== "chat") return;
-    let cancelled = false;
-    (async () => {
-      const [inboxList, sentList] = await Promise.all([
-        mailApi.listMessages(selectedAccountId, "inbox"),
-        mailApi.listMessages(selectedAccountId, "sent"),
-      ]);
-      if (cancelled) return;
-      const merged = new Map<string, EmailMessage>();
-      for (const m of [...inboxList, ...sentList]) merged.set(m.id, m);
-      setChatMessages(Array.from(merged.values()));
-    })();
+    if (!clientReady) return;
+    if (clientOnlyBuild && !remoteSession && !isOfflineReadOnlyMode()) return;
+    void loadChatMessages(selectedAccountId).catch(() => {});
     return () => {
-      cancelled = true;
+      chatAbortRef.current?.abort();
     };
-  }, [viewMode, selectedAccountId]);
+  }, [viewMode, selectedAccountId, clientReady, clientOnlyBuild, remoteSession, loadChatMessages]);
 
   useEffect(() => {
     if (
@@ -503,6 +654,69 @@ export default function App() {
     () => visibleMessages.find((m) => m.id === selectedMessageId) ?? null,
     [visibleMessages, selectedMessageId]
   );
+
+  // 列表模式按需拉取当前选中邮件的完整正文（优先复用缓存）
+  useEffect(() => {
+    if (!activeMessage) return;
+    if (activeMessage.bodyText || activeMessage.bodyHtml) return;
+    if (bodyFetchingIdsRef.current.has(activeMessage.id)) return;
+    bodyFetchingIdsRef.current.add(activeMessage.id);
+    let cancelled = false;
+    void mailApi
+      .getMessageDetail(activeMessage.id)
+      .then((full) => {
+        if (cancelled) return;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === full.id ? { ...m, ...full } : m))
+        );
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === full.id ? { ...m, ...full } : m))
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        bodyFetchingIdsRef.current.delete(activeMessage.id);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMessage?.id, activeMessage?.bodyText, activeMessage?.bodyHtml]);
+
+  // 会话模式按需批量拉取当前打开联系人会话中尚未加载正文的邮件
+  useEffect(() => {
+    if (viewMode !== "chat" || !activeConversation) return;
+    const missingIds = activeConversation.messages
+      .filter((m) => !m.bodyText && !m.bodyHtml && !bodyFetchingIdsRef.current.has(m.id))
+      .map((m) => m.id);
+    if (missingIds.length === 0) return;
+    missingIds.forEach((id) => bodyFetchingIdsRef.current.add(id));
+    let cancelled = false;
+    void mailApi
+      .getMessagesByIds(missingIds)
+      .then((fullList) => {
+        if (cancelled || fullList.length === 0) return;
+        const fullMap = new Map(fullList.map((m) => [m.id, m]));
+        setChatMessages((prev) =>
+          prev.map((m) => {
+            const full = fullMap.get(m.id);
+            return full ? { ...m, ...full } : m;
+          })
+        );
+        setMessages((prev) =>
+          prev.map((m) => {
+            const full = fullMap.get(m.id);
+            return full ? { ...m, ...full } : m;
+          })
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        missingIds.forEach((id) => bodyFetchingIdsRef.current.delete(id));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, activeConversation?.peerEmail, activeConversation?.messages.length]);
 
   const handleMarkConversationRead = async (conv: ContactConversation) => {
     const unreadIds = conv.messages

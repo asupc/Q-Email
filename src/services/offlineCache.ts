@@ -216,11 +216,29 @@ export async function cacheMessages(
     const tx = db.transaction(STORE_MESSAGES, "readwrite");
     const store = tx.objectStore(STORE_MESSAGES);
     for (const message of messages) {
+      const id = makeMsgId(norm, message.id);
+      const isSummaryOnly = !message.bodyText && !message.bodyHtml;
+      let mergedMessage = message;
+      if (isSummaryOnly) {
+        const existing = (await reqToPromise(store.get(id))) as
+          | MessageEntry
+          | undefined;
+        if (
+          existing &&
+          (existing.message.bodyText || existing.message.bodyHtml)
+        ) {
+          mergedMessage = {
+            ...message,
+            bodyText: existing.message.bodyText,
+            bodyHtml: existing.message.bodyHtml,
+          };
+        }
+      }
       const entry: MessageEntry = {
-        id: makeMsgId(norm, message.id),
+        id,
         serverUrl: norm,
         messageId: message.id,
-        message,
+        message: mergedMessage,
         updatedAt: now,
       };
       store.put(entry);
@@ -229,6 +247,82 @@ export async function cacheMessages(
     touchLastSyncedAt(norm);
   } catch {
     // non-fatal cache error
+  }
+}
+
+export async function cacheGetMessage(
+  serverUrl: string,
+  messageId: string
+): Promise<EmailMessage | null> {
+  if (!serverUrl || !messageId) return null;
+  const db = await openCacheDb();
+  if (!db) return null;
+  try {
+    const tx = db.transaction(STORE_MESSAGES, "readonly");
+    const entry = (await reqToPromise(
+      tx.objectStore(STORE_MESSAGES).get(makeMsgId(serverUrl, messageId))
+    )) as MessageEntry | undefined;
+    return entry ? entry.message : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheGetMessagesByIds(
+  serverUrl: string,
+  messageIds: string[]
+): Promise<EmailMessage[]> {
+  if (!serverUrl || messageIds.length === 0) return [];
+  const db = await openCacheDb();
+  if (!db) return [];
+  try {
+    const tx = db.transaction(STORE_MESSAGES, "readonly");
+    const store = tx.objectStore(STORE_MESSAGES);
+    const out: EmailMessage[] = [];
+    for (const id of messageIds) {
+      const entry = (await reqToPromise(
+        store.get(makeMsgId(serverUrl, id))
+      )) as MessageEntry | undefined;
+      if (entry) out.push(entry.message);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function cachePruneMissingInFolder(
+  serverUrl: string,
+  accountId: string | null,
+  folderRole: string,
+  validIds: Set<string>
+): Promise<void> {
+  if (!isOfflineCacheEnabled() || !serverUrl) return;
+  const db = await openCacheDb();
+  if (!db) return;
+  try {
+    const norm = normalizeServer(serverUrl);
+    const tx = db.transaction(STORE_MESSAGES, "readwrite");
+    const store = tx.objectStore(STORE_MESSAGES);
+    const index = store.index("serverUrl");
+    const entries = (await reqToPromise(index.getAll(norm))) as MessageEntry[];
+    for (const entry of entries) {
+      const m = entry.message;
+      if (accountId && m.accountId !== accountId) continue;
+      const inFolder =
+        folderRole === "starred" ? m.isStarred : m.folderRole === folderRole;
+      if (inFolder && !validIds.has(m.id)) {
+        if (folderRole === "starred") {
+          entry.message = { ...m, isStarred: false };
+          store.put(entry);
+        } else {
+          store.delete(entry.id);
+        }
+      }
+    }
+    await txDone(tx);
+  } catch {
+    // non-fatal cache prune error
   }
 }
 

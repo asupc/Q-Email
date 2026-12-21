@@ -555,15 +555,54 @@ struct ListMessagesQuery {
     account_id: Option<String>,
     folder_role: String,
     limit: Option<i64>,
+    offset: Option<i64>,
+    include_body: Option<bool>,
 }
 
 async fn api_list_messages(
     State(state): State<Arc<ServerState>>,
     Query(q): Query<ListMessagesQuery>,
 ) -> ApiResult<Vec<EmailMessage>> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let include_body = q.include_body.unwrap_or(true);
     state
         .db
-        .list_messages(q.account_id.as_deref(), &q.folder_role, q.limit.unwrap_or(500))
+        .list_messages_paged(
+            q.account_id.as_deref(),
+            &q.folder_role,
+            limit,
+            offset,
+            include_body,
+        )
+        .map(Json)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn api_get_message(
+    State(state): State<Arc<ServerState>>,
+    Path(message_id): Path<String>,
+) -> ApiResult<EmailMessage> {
+    match state.db.get_message(&message_id) {
+        Ok(Some(msg)) => Ok(Json(msg)),
+        Ok(None) => Err(err_resp(StatusCode::NOT_FOUND, "邮件不存在")),
+        Err(e) => Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageIdsPayload {
+    message_ids: Vec<String>,
+}
+
+async fn api_get_messages_bodies(
+    State(state): State<Arc<ServerState>>,
+    Json(p): Json<MessageIdsPayload>,
+) -> ApiResult<Vec<EmailMessage>> {
+    state
+        .db
+        .get_messages_by_ids(&p.message_ids)
         .map(Json)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
@@ -1564,6 +1603,7 @@ async fn main() {
         .route("/accounts/:id/sync-headers", post(api_sync_headers_fast))
         .route("/accounts/:id/remote-folders", get(api_fetch_remote_folders))
         .route("/messages", get(api_list_messages))
+        .route("/messages/bodies", post(api_get_messages_bodies))
         .route("/messages/search", get(api_search_messages))
         .route("/messages/batch-read", post(api_batch_read))
         .route("/messages/batch-delete", post(api_batch_delete))
@@ -1572,7 +1612,7 @@ async fn main() {
         .route("/messages/:id/star", post(api_toggle_star))
         .route("/messages/:id/pin", post(api_toggle_pin))
         .route("/messages/:id/snooze", post(api_set_snooze))
-        .route("/messages/:id", delete(api_delete_message))
+        .route("/messages/:id", get(api_get_message).delete(api_delete_message))
         .route(
             "/messages/:id/attachments/:filename",
             get(api_get_attachment),
@@ -1641,6 +1681,7 @@ async fn main() {
     let app = Router::new()
         .nest("/api/v1", api_router)
         .fallback_service(static_service)
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(40 * 1024 * 1024))
         .layer(cors)
         .layer(SetResponseHeaderLayer::overriding(

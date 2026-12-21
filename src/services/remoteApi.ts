@@ -18,14 +18,18 @@ import {
   cacheComputeUnreadCounts,
   cacheGetAttachment,
   cacheGetKv,
+  cacheGetMessage,
+  cacheGetMessagesByIds,
   cacheListMessages,
   cacheListThreadMessages,
   cacheMessages,
   cachePatchMessage,
+  cachePruneMissingInFolder,
   cachePutAttachment,
   cachePutKv,
   cacheRemoveMessage,
   cacheSearchMessages,
+  isOfflineCacheEnabled,
 } from "./offlineCache";
 
 const KEY_SERVER_URL = "q-email-server-url";
@@ -398,13 +402,125 @@ export const remoteMailApi = {
           }>
         >(server, `folders:${accountId}`)) ?? []
     ),
-  listMessages: (accountId: string | null, folderRole: string) => {
-    const qs = new URLSearchParams({ folderRole, limit: "500" });
-    if (accountId) qs.set("accountId", accountId);
+  listMessagesCached: async (
+    accountId: string | null,
+    folderRole: string
+  ): Promise<EmailMessage[]> => {
+    const server = getActiveCacheServerUrl();
+    if (!server) return [];
+    return cacheListMessages(server, accountId, folderRole);
+  },
+  listMessagesChunked: async (
+    accountId: string | null,
+    folderRole: string,
+    options?: {
+      firstChunkSize?: number;
+      chunkSize?: number;
+      maxTotal?: number;
+      onChunk?: (
+        accumulated: EmailMessage[],
+        meta: { offset: number; hasMore: boolean }
+      ) => void;
+      signal?: AbortSignal;
+    }
+  ): Promise<EmailMessage[]> => {
+    const firstChunkSize = options?.firstChunkSize ?? 50;
+    const chunkSize = options?.chunkSize ?? 100;
+    const maxTotal = options?.maxTotal ?? 500;
+    const server = getActiveCacheServerUrl();
+
+    if (isOfflineReadOnlyMode()) {
+      const cached = server
+        ? await cacheListMessages(server, accountId, folderRole)
+        : [];
+      options?.onChunk?.(cached, { offset: 0, hasMore: false });
+      return cached;
+    }
+
+    const accumulated: EmailMessage[] = [];
+    const seenIds = new Set<string>();
+    let offset = 0;
+
+    try {
+      while (accumulated.length < maxTotal) {
+        if (options?.signal?.aborted) return accumulated;
+        const pageLimit = Math.min(
+          offset === 0 ? firstChunkSize : chunkSize,
+          maxTotal - accumulated.length
+        );
+        const qs = new URLSearchParams({
+          folderRole,
+          limit: String(pageLimit),
+          offset: String(offset),
+          includeBody: "false",
+        });
+        if (accountId) qs.set("accountId", accountId);
+
+        const chunk = await apiFetch<EmailMessage[]>(`/messages?${qs.toString()}`);
+        if (options?.signal?.aborted) return accumulated;
+
+        if (server && chunk.length > 0) {
+          void cacheMessages(server, chunk);
+        }
+
+        for (const item of chunk) {
+          if (!seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            accumulated.push(item);
+          }
+        }
+
+        const hasMore =
+          chunk.length >= pageLimit && accumulated.length < maxTotal;
+        options?.onChunk?.([...accumulated], { offset, hasMore });
+
+        if (!hasMore) break;
+        offset += chunk.length;
+      }
+
+      if (server && !options?.signal?.aborted) {
+        void cachePruneMissingInFolder(server, accountId, folderRole, seenIds);
+      }
+      return accumulated;
+    } catch (err) {
+      if (err instanceof OfflineNetworkError && server && isOfflineCacheEnabled()) {
+        const cached = await cacheListMessages(server, accountId, folderRole);
+        options?.onChunk?.(cached, { offset: 0, hasMore: false });
+        return cached;
+      }
+      throw err;
+    }
+  },
+  listMessages: (accountId: string | null, folderRole: string) =>
+    remoteMailApi.listMessagesChunked(accountId, folderRole),
+  getMessageDetail: (messageId: string) =>
+    readWithCache(
+      () => apiFetch<EmailMessage>(`/messages/${encodeURIComponent(messageId)}`),
+      (server, data) => cacheMessages(server, [data]),
+      async (server) => {
+        const cached = await cacheGetMessage(server, messageId);
+        if (!cached) throw new Error("本地离线缓存中暂无该邮件正文");
+        return cached;
+      }
+    ),
+  getMessagesByIds: (messageIds: string[]) => {
+    const unique = Array.from(new Set(messageIds)).filter(Boolean);
+    if (unique.length === 0) return Promise.resolve<EmailMessage[]>([]);
     return readWithCache(
-      () => apiFetch<EmailMessage[]>(`/messages?${qs.toString()}`),
+      async () => {
+        const out: EmailMessage[] = [];
+        for (let i = 0; i < unique.length; i += 50) {
+          const batch = unique.slice(i, i + 50);
+          const part = await apiFetch<EmailMessage[]>("/messages/bodies", {
+            method: "POST",
+            body: JSON.stringify({ messageIds: batch }),
+          });
+          out.push(...part);
+        }
+        return out;
+      },
       (server, data) => cacheMessages(server, data),
-      (server) => cacheListMessages(server, accountId, folderRole)
+      (server) => cacheGetMessagesByIds(server, unique)
     );
   },
   listThreadMessages: (threadId: string) =>

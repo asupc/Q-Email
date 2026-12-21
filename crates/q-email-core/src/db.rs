@@ -122,6 +122,12 @@ impl MailDatabase {
 
             CREATE INDEX IF NOT EXISTS idx_messages_account_folder_date
                 ON messages(account_id, folder_role, date_iso DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_folder_date
+                ON messages(folder_role, date_iso DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_starred_date
+                ON messages(is_starred, date_iso DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_account_starred_date
+                ON messages(account_id, is_starred, date_iso DESC);
             CREATE INDEX IF NOT EXISTS idx_messages_thread
                 ON messages(thread_id, date_iso ASC);
             CREATE INDEX IF NOT EXISTS idx_messages_date
@@ -507,39 +513,91 @@ impl MailDatabase {
         folder_role: &str,
         limit: i64,
     ) -> Result<Vec<EmailMessage>> {
+        self.list_messages_paged(account_id, folder_role, limit, 0, true)
+    }
+
+    /// 分页查询邮件；当 include_body = false 时跳过 body_text / body_html 大字段以极大降低 I/O 与网络体积
+    pub fn list_messages_paged(
+        &self,
+        account_id: Option<&str>,
+        folder_role: &str,
+        limit: i64,
+        offset: i64,
+        include_body: bool,
+    ) -> Result<Vec<EmailMessage>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
-        let mut out = Vec::new();
+        let safe_limit = limit.clamp(1, 5000);
+        let safe_offset = offset.max(0);
+        let cols = if include_body {
+            "id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json"
+        } else {
+            "id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, '' AS body_text, NULL AS body_html, date_iso, is_read, is_starred, has_attachments, attachments_json"
+        };
 
         if folder_role == "starred" {
             let sql = match account_id {
-                Some(_) => "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE account_id = ?1 AND is_starred = 1 ORDER BY date_iso DESC LIMIT ?2",
-                None => "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE is_starred = 1 ORDER BY date_iso DESC LIMIT ?1",
+                Some(_) => format!(
+                    "SELECT {} FROM messages WHERE account_id = ?1 AND is_starred = 1 ORDER BY date_iso DESC LIMIT ?2 OFFSET ?3",
+                    cols
+                ),
+                None => format!(
+                    "SELECT {} FROM messages WHERE is_starred = 1 ORDER BY date_iso DESC LIMIT ?1 OFFSET ?2",
+                    cols
+                ),
             };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare(&sql)?;
             let rows = if let Some(aid) = account_id {
-                stmt.query_map(params![aid, limit], map_message_row)?
+                stmt.query_map(params![aid, safe_limit, safe_offset], map_message_row)?
                     .collect::<std::result::Result<Vec<_>, _>>()?
             } else {
-                stmt.query_map(params![limit], map_message_row)?
+                stmt.query_map(params![safe_limit, safe_offset], map_message_row)?
                     .collect::<std::result::Result<Vec<_>, _>>()?
             };
-            out.extend(rows);
-            return Ok(out);
+            return Ok(rows);
         }
 
         let sql = match account_id {
-            Some(_) => "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE account_id = ?1 AND folder_role = ?2 ORDER BY date_iso DESC LIMIT ?3",
-            None => "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE folder_role = ?1 ORDER BY date_iso DESC LIMIT ?2",
+            Some(_) => format!(
+                "SELECT {} FROM messages WHERE account_id = ?1 AND folder_role = ?2 ORDER BY date_iso DESC LIMIT ?3 OFFSET ?4",
+                cols
+            ),
+            None => format!(
+                "SELECT {} FROM messages WHERE folder_role = ?1 ORDER BY date_iso DESC LIMIT ?2 OFFSET ?3",
+                cols
+            ),
         };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&sql)?;
         let rows = if let Some(aid) = account_id {
-            stmt.query_map(params![aid, folder_role, limit], map_message_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
+            stmt.query_map(
+                params![aid, folder_role, safe_limit, safe_offset],
+                map_message_row,
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?
         } else {
-            stmt.query_map(params![folder_role, limit], map_message_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
+            stmt.query_map(
+                params![folder_role, safe_limit, safe_offset],
+                map_message_row,
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?
         };
-        out.extend(rows);
+        Ok(rows)
+    }
+
+    /// 按 ID 批量获取完整邮件正文（供阅读窗格与会话模式按需加载）
+    pub fn get_messages_by_ids(&self, message_ids: &[String]) -> Result<Vec<EmailMessage>> {
+        if message_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, folder_role, uid, message_id_header, thread_id, subject, from_name, from_email, to_recipients, cc_recipients, snippet, body_text, body_html, date_iso, is_read, is_starred, has_attachments, attachments_json FROM messages WHERE id = ?1",
+        )?;
+        let mut out = Vec::with_capacity(message_ids.len());
+        for id in message_ids.iter().take(200) {
+            if let Ok(msg) = stmt.query_row(params![id], map_message_row) {
+                out.push(msg);
+            }
+        }
         Ok(out)
     }
 
@@ -1667,5 +1725,70 @@ mod tests {
         assert_eq!(batch_n, 2);
         assert!(db.get_message("m2").unwrap().is_none());
         assert!(db.get_message("m3").unwrap().is_none());
+    }
+
+    #[test]
+    fn list_messages_paged_supports_offset_and_summary_mode() {
+        let db = MailDatabase::open_in_memory().unwrap();
+        let acc = db
+            .insert_account(&NewAccountInput {
+                provider_id: "custom".into(),
+                display_name: "Pager".into(),
+                email: "pager@example.com".into(),
+                secret: "dummy".into(),
+                imap_host: "imap.example.com".into(),
+                imap_port: 993,
+                smtp_host: "smtp.example.com".into(),
+                smtp_port: 465,
+                smtp_starttls: false,
+                auth_method: AuthMethod::Password,
+                requires_imap_id: false,
+                accent_color: "#2563EB".into(),
+            })
+            .unwrap();
+        for i in 1..=5 {
+            db.upsert_message(&EmailMessage {
+                id: format!("p{}", i),
+                account_id: acc.id.clone(),
+                folder_role: "inbox".into(),
+                uid: i,
+                message_id_header: None,
+                thread_id: format!("t{}", i),
+                subject: format!("Sub {}", i),
+                from_name: "Bob".into(),
+                from_email: "bob@example.com".into(),
+                to_recipients: "pager@example.com".into(),
+                cc_recipients: String::new(),
+                snippet: format!("snip {}", i),
+                body_text: format!("full body {}", i),
+                body_html: Some(format!("<p>html {}</p>", i)),
+                date_iso: format!("2026-12-20T00:0{}:00Z", i),
+                is_read: false,
+                is_starred: false,
+                has_attachments: false,
+                attachments: vec![],
+            })
+            .unwrap();
+        }
+        let page1 = db
+            .list_messages_paged(Some(&acc.id), "inbox", 2, 0, false)
+            .unwrap();
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1[0].id, "p5");
+        assert!(page1[0].body_text.is_empty());
+        assert!(page1[0].body_html.is_none());
+
+        let page2 = db
+            .list_messages_paged(Some(&acc.id), "inbox", 2, 2, false)
+            .unwrap();
+        assert_eq!(page2.len(), 2);
+        assert_eq!(page2[0].id, "p3");
+
+        let full = db
+            .get_messages_by_ids(&["p5".into(), "p3".into()])
+            .unwrap();
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].body_text, "full body 5");
+        assert_eq!(full[0].body_html.as_deref(), Some("<p>html 5</p>"));
     }
 }

@@ -7,7 +7,7 @@ description = "Self-hosted single-owner backend server for Q-Email (Web, Windows
 [dependencies]
 q-email-core = { path = "../q-email-core" }
 axum = { version = "0.7", features = ["ws"] }
-tower-http = { version = "0.5", features = ["cors", "fs", "set-header", "limit"] }
+tower-http = { version = "0.5", features = ["cors", "fs", "set-header", "limit", "compression-gzip"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
