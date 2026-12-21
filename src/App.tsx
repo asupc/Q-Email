@@ -12,6 +12,7 @@ import {
   Layers,
   List,
   Lock,
+  Mail,
   Menu,
   MessageSquare,
   Moon,
@@ -71,6 +72,7 @@ import type {
 
 const FOLDERS = [
   { role: "inbox", label: "收件箱", icon: Inbox },
+  { role: "unread", label: "未读邮件", icon: Mail },
   { role: "starred", label: "星标邮件", icon: Star },
   { role: "sent", label: "已发送", icon: Send },
   { role: "drafts", label: "草稿箱", icon: FileText },
@@ -1961,13 +1963,30 @@ export default function App() {
 
           <div className="space-y-0.5">
             {FOLDERS.map(({ role, label, icon: Icon }) => {
-              const active = folderRole === role;
-              const unread = unreadCounts.byFolder[role] ?? 0;
+              const isUnreadNav = role === "unread";
+              const active = isUnreadNav
+                ? folderRole === "inbox" && filterMode === "unread"
+                : role === "inbox"
+                  ? folderRole === "inbox" && filterMode !== "unread"
+                  : folderRole === role;
+              const unread = isUnreadNav
+                ? unreadCounts.byFolder["inbox"] ?? 0
+                : unreadCounts.byFolder[role] ?? 0;
               return (
                 <button
                   key={role}
                   type="button"
-                  onClick={() => { setFolderRole(role); setMobilePane("list"); setMobileMenuOpen(false); }}
+                  onClick={() => {
+                    if (isUnreadNav) {
+                      setFolderRole("inbox");
+                      setFilterMode("unread");
+                    } else {
+                      setFolderRole(role);
+                      setFilterMode((prev) => (prev === "unread" ? "all" : prev));
+                    }
+                    setMobilePane("list");
+                    setMobileMenuOpen(false);
+                  }}
                   className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-xs font-medium transition ${
                     active
                       ? "bg-blue-50 font-semibold text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
@@ -2027,7 +2046,11 @@ export default function App() {
                     ? `会话 (${contactConversations.length})`
                     : searchQuery.trim()
                       ? `搜索 (${visibleMessages.length})`
-                      : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${
+                      : `${
+                          folderRole === "inbox" && filterMode === "unread"
+                            ? "未读邮件"
+                            : FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"
+                        } (${
                           filterMode === "all" && serverTotalCount !== null && serverTotalCount > visibleMessages.length
                             ? `${visibleMessages.length}/${serverTotalCount}`
                             : visibleMessages.length
@@ -2097,11 +2120,16 @@ export default function App() {
                   <span className="h-3 w-px bg-slate-200 dark:bg-slate-700" />
                   <div className="flex items-center gap-0.5">
                     {(
-                      [
-                        ["all", "全部"],
-                        ["unread", "未读"],
-                        ["attachments", "附件"],
-                      ] as const
+                      viewMode === "chat"
+                        ? ([
+                            ["all", "全部"],
+                            ["unread", "未读"],
+                            ["attachments", "附件"],
+                          ] as const)
+                        : ([
+                            ["all", "全部"],
+                            ["attachments", "附件"],
+                          ] as const)
                     ).map(([mode, text]) => (
                       <button
                         key={mode}
