@@ -676,6 +676,36 @@ impl MailDatabase {
         Ok(updated)
     }
 
+    /// 永久删除单封邮件（同步清理正文、FTS 索引与附件二进制）
+    pub fn delete_message_permanently(&self, message_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let _ = conn.execute(
+            "DELETE FROM messages_fts WHERE message_pk = ?1",
+            params![message_id],
+        );
+        let _ = conn.execute(
+            "DELETE FROM attachment_blobs WHERE message_id = ?1",
+            params![message_id],
+        );
+        let affected = conn.execute("DELETE FROM messages WHERE id = ?1", params![message_id])?;
+        Ok(affected > 0)
+    }
+
+    /// 批量永久删除邮件（同步清理正文、FTS 索引与附件二进制）
+    pub fn batch_delete_messages_permanently(&self, message_ids: &[String]) -> Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut deleted = 0;
+        for id in message_ids {
+            let _ = conn.execute("DELETE FROM messages_fts WHERE message_pk = ?1", params![id]);
+            let _ = conn.execute(
+                "DELETE FROM attachment_blobs WHERE message_id = ?1",
+                params![id],
+            );
+            deleted += conn.execute("DELETE FROM messages WHERE id = ?1", params![id])?;
+        }
+        Ok(deleted)
+    }
+
     pub fn insert_rule(&self, input: &NewRuleInput) -> Result<MailRule> {
         let id = Uuid::new_v4().to_string();
         let conn = self.conn.lock().expect("db mutex poisoned");
@@ -1580,5 +1610,62 @@ mod tests {
 
         assert!(db.delete_vault_attachment(&saved.id).expect("delete"));
         assert!(db.list_vault_attachments(None, 50).expect("list empty").is_empty());
+    }
+
+    #[test]
+    fn permanent_delete_clears_messages_fts_and_attachments() {
+        let db = MailDatabase::open_in_memory().unwrap();
+        let acc = db
+            .insert_account(&NewAccountInput {
+                provider_id: "custom".into(),
+                display_name: "Tester".into(),
+                email: "tester@example.com".into(),
+                secret: "dummy".into(),
+                imap_host: "imap.example.com".into(),
+                imap_port: 993,
+                smtp_host: "smtp.example.com".into(),
+                smtp_port: 465,
+                smtp_starttls: false,
+                auth_method: AuthMethod::Password,
+                requires_imap_id: false,
+                accent_color: "#2563EB".into(),
+            })
+            .unwrap();
+        let make_msg = |id: &str, uid: i64, role: &str| EmailMessage {
+            id: id.into(),
+            account_id: acc.id.clone(),
+            folder_role: role.into(),
+            uid,
+            message_id_header: None,
+            thread_id: id.into(),
+            subject: format!("UniqueDeleteTarget {}", id),
+            from_name: "Alice".into(),
+            from_email: "alice@example.com".into(),
+            to_recipients: "tester@example.com".into(),
+            cc_recipients: "".into(),
+            snippet: "body".into(),
+            body_text: "body".into(),
+            body_html: None,
+            date_iso: "2026-12-20T00:00:00Z".into(),
+            is_read: false,
+            is_starred: false,
+            has_attachments: false,
+            attachments: vec![],
+        };
+        db.upsert_message(&make_msg("m1", 101, "inbox")).unwrap();
+        db.upsert_message(&make_msg("m2", 102, "sent")).unwrap();
+        db.upsert_message(&make_msg("m3", 103, "trash")).unwrap();
+
+        assert!(db.delete_message_permanently("m1").unwrap());
+        assert!(db.get_message("m1").unwrap().is_none());
+        let search_m1 = db.search_messages("UniqueDeleteTarget", 10).unwrap();
+        assert!(!search_m1.iter().any(|m| m.id == "m1"));
+
+        let batch_n = db
+            .batch_delete_messages_permanently(&["m2".into(), "m3".into()])
+            .unwrap();
+        assert_eq!(batch_n, 2);
+        assert!(db.get_message("m2").unwrap().is_none());
+        assert!(db.get_message("m3").unwrap().is_none());
     }
 }

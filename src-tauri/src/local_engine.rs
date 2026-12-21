@@ -7,7 +7,7 @@ use crate::credentials::CredentialStore;
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
     get_inbox_total_count, get_sent_total_count, idle_wait_once, list_remote_folders,
-    mark_remote_deleted, read_local_file_as_attachment, send_smtp_email, set_imap_flags, sync_folder_by_role,
+    delete_remote_messages, read_local_file_as_attachment, send_smtp_email, set_imap_flags, sync_folder_by_role,
     sync_inbox_headers_only, sync_inbox_range, sync_inbox_with_attachments, sync_sent_range,
     sync_sent_with_attachments, test_imap_connection,
 };
@@ -782,39 +782,61 @@ fn toggle_message_star(state: State<'_, AppState>, message_id: String) -> Result
 }
 
 #[tauri::command]
-fn delete_message(state: State<'_, AppState>, message_id: String) -> Result<(), String> {
+async fn delete_message(state: State<'_, AppState>, message_id: String) -> Result<(), String> {
     let maybe_msg = state.db.get_message(&message_id).ok().flatten();
     state
         .db
-        .move_to_trash(&message_id)
+        .delete_message_permanently(&message_id)
         .map_err(|e| e.to_string())?;
     if let Some(msg) = maybe_msg {
-        if msg.folder_role == "inbox" && msg.uid > 0 {
-            let db = state.db.clone();
-            let creds = state.creds.clone();
-            let acc_id = msg.account_id;
-            let uid = msg.uid;
-            tauri::async_runtime::spawn(async move {
-                if let Ok(Some(acc)) = db.get_account(&acc_id) {
-                    if let Ok(secret) = resolve_valid_secret(&creds, &acc).await {
-                        let _ = mark_remote_deleted(&acc, &secret, uid).await;
-                    }
+        if msg.uid > 0 {
+            if let Ok(Some(acc)) = state.db.get_account(&msg.account_id) {
+                if let Ok(secret) = resolve_valid_secret(&state.creds, &acc).await {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(15),
+                        delete_remote_messages(&acc, &secret, &[(msg.folder_role, msg.uid)]),
+                    )
+                    .await;
                 }
-            });
+            }
         }
     }
     Ok(())
 }
 
 #[tauri::command]
-fn batch_delete_messages(
+async fn batch_delete_messages(
     state: State<'_, AppState>,
     message_ids: Vec<String>,
 ) -> Result<usize, String> {
-    state
+    let mut grouped: std::collections::HashMap<String, Vec<(String, i64)>> =
+        std::collections::HashMap::new();
+    for id in &message_ids {
+        if let Ok(Some(msg)) = state.db.get_message(id) {
+            if msg.uid > 0 {
+                grouped
+                    .entry(msg.account_id)
+                    .or_default()
+                    .push((msg.folder_role, msg.uid));
+            }
+        }
+    }
+    let deleted = state
         .db
-        .batch_move_to_trash(&message_ids)
-        .map_err(|e| e.to_string())
+        .batch_delete_messages_permanently(&message_ids)
+        .map_err(|e| e.to_string())?;
+    for (acc_id, items) in grouped {
+        if let Ok(Some(acc)) = state.db.get_account(&acc_id) {
+            if let Ok(secret) = resolve_valid_secret(&state.creds, &acc).await {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    delete_remote_messages(&acc, &secret, &items),
+                )
+                .await;
+            }
+        }
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]

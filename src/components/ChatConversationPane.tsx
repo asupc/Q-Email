@@ -12,6 +12,7 @@ import {
   Paperclip,
   Send,
   Star,
+  Trash2,
 } from "lucide-react";
 import { getRemoteSession, isRemoteModeActive, serverVaultApi } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
@@ -174,6 +175,8 @@ interface ChatConversationPaneProps {
   onOpenFullCompose: (lastMsg: EmailMessage) => void;
   onMarkConversationRead: (conv: ContactConversation) => Promise<void>;
   onToggleStar: (msg: EmailMessage) => void;
+  onDeleteMessage?: (msg: EmailMessage) => void | Promise<void>;
+  onDeleteConversation?: (conv: ContactConversation) => void | Promise<void>;
   onBack?: () => void;
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
@@ -190,6 +193,8 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onOpenFullCompose,
   onMarkConversationRead,
   onToggleStar,
+  onDeleteMessage,
+  onDeleteConversation,
   onBack,
   onOpenVault,
   onOpenServerLogin,
@@ -380,6 +385,17 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
             <ExternalLink className="h-3.5 w-3.5" />
             完整回复
           </button>
+          {onDeleteConversation && (
+            <button
+              type="button"
+              onClick={() => void onDeleteConversation(conversation)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:bg-slate-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+              title="删除此会话全部邮件（同步删除服务器与邮箱账号数据）"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">删除会话</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -449,6 +465,16 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
                     }`}
                   />
                 </button>
+                {onDeleteMessage && (
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteMessage(msg)}
+                    className="hover:text-rose-500"
+                    title="删除此邮件（同步删除服务器与邮箱账号数据）"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
               </div>
 
               <div

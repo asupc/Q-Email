@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use q_email_core::db::MailDatabase;
 use q_email_core::mail_client::{
     get_inbox_total_count, get_sent_total_count, idle_wait_once, list_remote_folders,
-    mark_remote_deleted, send_smtp_email, set_imap_flags, sync_folder_by_role,
+    delete_remote_messages, send_smtp_email, set_imap_flags, sync_folder_by_role,
     sync_inbox_headers_only, sync_inbox_range, sync_inbox_with_attachments, sync_sent_range,
     sync_sent_with_attachments, test_imap_connection,
 };
@@ -964,6 +964,30 @@ async fn api_toggle_star(
     Ok(Json(next))
 }
 
+async fn sync_remote_delete_by_account(
+    state: &Arc<ServerState>,
+    grouped: std::collections::HashMap<String, Vec<(String, i64)>>,
+) {
+    for (account_id, items) in grouped {
+        if let Ok(Some(acc)) = state.db.get_account(&account_id) {
+            if let Ok(secret) = resolve_valid_secret(state, &acc).await {
+                let res = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    delete_remote_messages(&acc, &secret, &items),
+                )
+                .await;
+                if let Err(_) | Ok(Err(_)) = res {
+                    tracing::warn!(
+                        account = %acc.email,
+                        count = items.len(),
+                        "IMAP remote delete timed out or failed; server DB record already removed"
+                    );
+                }
+            }
+        }
+    }
+}
+
 async fn api_delete_message(
     State(state): State<Arc<ServerState>>,
     Path(message_id): Path<String>,
@@ -971,18 +995,17 @@ async fn api_delete_message(
     let maybe_msg = state.db.get_message(&message_id).ok().flatten();
     state
         .db
-        .move_to_trash(&message_id)
+        .delete_message_permanently(&message_id)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(msg) = maybe_msg {
-        if msg.folder_role == "inbox" && msg.uid > 0 {
-            let st = state.clone();
-            tokio::spawn(async move {
-                if let Ok(Some(acc)) = st.db.get_account(&msg.account_id) {
-                    if let Ok(secret) = resolve_valid_secret(&st, &acc).await {
-                        let _ = mark_remote_deleted(&acc, &secret, msg.uid).await;
-                    }
-                }
-            });
+        if msg.uid > 0 {
+            let mut grouped: std::collections::HashMap<String, Vec<(String, i64)>> =
+                std::collections::HashMap::new();
+            grouped
+                .entry(msg.account_id)
+                .or_default()
+                .push((msg.folder_role, msg.uid));
+            sync_remote_delete_by_account(&state, grouped).await;
         }
     }
     Ok(Json(true))
@@ -998,11 +1021,26 @@ async fn api_batch_delete(
     State(state): State<Arc<ServerState>>,
     Json(p): Json<BatchDeletePayload>,
 ) -> ApiResult<usize> {
-    state
+    let mut grouped: std::collections::HashMap<String, Vec<(String, i64)>> =
+        std::collections::HashMap::new();
+    for id in &p.message_ids {
+        if let Ok(Some(msg)) = state.db.get_message(id) {
+            if msg.uid > 0 {
+                grouped
+                    .entry(msg.account_id)
+                    .or_default()
+                    .push((msg.folder_role, msg.uid));
+            }
+        }
+    }
+    let deleted = state
         .db
-        .batch_move_to_trash(&p.message_ids)
-        .map(Json)
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        .batch_delete_messages_permanently(&p.message_ids)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !grouped.is_empty() {
+        sync_remote_delete_by_account(&state, grouped).await;
+    }
+    Ok(Json(deleted))
 }
 
 async fn api_toggle_pin(

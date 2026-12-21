@@ -687,12 +687,25 @@ export default function App() {
   const handleBatchDelete = async () => {
     const ids = Array.from(checkedIds);
     if (ids.length === 0) return;
-    await mailApi.batchDeleteMessages(ids);
-    setMessages((prev) => prev.filter((m) => !checkedIds.has(m.id)));
-    setCheckedIds(new Set());
-    setSelectedMessageId(null);
-    await refreshCountsAndPins(selectedAccountId);
-    setStatusBanner(`已批量删除 ${ids.length} 封邮件`);
+    try {
+      await mailApi.batchDeleteMessages(ids);
+      const idSet = new Set(ids);
+      setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setChatMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setPinnedIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      setCheckedIds(new Set());
+      if (selectedMessageId && idSet.has(selectedMessageId)) {
+        setSelectedMessageId(null);
+      }
+      await refreshCountsAndPins(selectedAccountId);
+      setStatusBanner(`已批量删除 ${ids.length} 封邮件（已同步删除服务器与邮箱数据）`);
+    } catch (err) {
+      setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleToggleStar = async (msg: EmailMessage) => {
@@ -726,10 +739,59 @@ export default function App() {
   };
 
   const handleDelete = async (msg: EmailMessage) => {
-    await mailApi.deleteMessage(msg.id);
-    setMessages((prev) => prev.filter((m) => m.id !== msg.id));
-    setSelectedMessageId(null);
-    await refreshCountsAndPins(selectedAccountId);
+    try {
+      await mailApi.deleteMessage(msg.id);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setChatMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setPinnedIds((prev) => {
+        if (!prev.has(msg.id)) return prev;
+        const next = new Set(prev);
+        next.delete(msg.id);
+        return next;
+      });
+      setCheckedIds((prev) => {
+        if (!prev.has(msg.id)) return prev;
+        const next = new Set(prev);
+        next.delete(msg.id);
+        return next;
+      });
+      if (selectedMessageId === msg.id) {
+        setSelectedMessageId(null);
+      }
+      await refreshCountsAndPins(selectedAccountId);
+      setStatusBanner("已删除邮件（已同步删除服务器与邮箱数据）");
+    } catch (err) {
+      setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleDeleteConversation = async (conv: ContactConversation) => {
+    const ids = conv.messages.map((m) => m.id);
+    if (ids.length === 0) return;
+    const confirmed = window.confirm(
+      `确定永久删除与「${conv.displayName}」的全部 ${ids.length} 封往来邮件吗？
+该操作会同步删除服务器及对应邮箱账号中的邮件数据。`
+    );
+    if (!confirmed) return;
+    try {
+      await mailApi.batchDeleteMessages(ids);
+      const idSet = new Set(ids);
+      setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setChatMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setPinnedIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      if (selectedPeerEmail === conv.peerEmail) {
+        setSelectedPeerEmail(null);
+        setMobilePane("list");
+      }
+      await refreshCountsAndPins(selectedAccountId);
+      setStatusBanner(`已删除会话全部 ${ids.length} 封邮件（已同步删除服务器与邮箱数据）`);
+    } catch (err) {
+      setStatusBanner(`删除会话失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   if (locked && savedPin) {
@@ -1270,58 +1332,73 @@ export default function App() {
                   contactConversations.map((conv) => {
                     const active = activeConversation?.peerEmail === conv.peerEmail;
                     return (
-                      <button
+                      <div
                         key={conv.peerEmail}
-                        type="button"
-                        onClick={() => void handleSelectConversation(conv)}
-                        className={`flex w-full items-center gap-2.5 px-3.5 py-3 text-left transition ${
+                        className={`group relative flex w-full items-center gap-2.5 px-3.5 py-3 transition ${
                           active
                             ? "bg-blue-50/90 dark:bg-blue-950/40"
                             : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         }`}
                       >
-                        <div className="relative shrink-0">
-                          <div
-                            className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
-                            style={{ backgroundColor: conv.avatarColor }}
-                          >
-                            {conv.displayName.slice(0, 1).toUpperCase()}
-                          </div>
-                          {conv.unreadCount > 0 && (
-                            <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[9.5px] font-bold text-white ring-2 ring-white dark:ring-slate-900">
-                              {conv.unreadCount}
-                            </span>
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`truncate text-xs ${
-                                conv.unreadCount > 0
-                                  ? "font-bold text-slate-950 dark:text-white"
-                                  : "font-semibold text-slate-800 dark:text-slate-200"
-                              }`}
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectConversation(conv)}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <div className="relative shrink-0">
+                            <div
+                              className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
+                              style={{ backgroundColor: conv.avatarColor }}
                             >
-                              {conv.displayName}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10.5px] text-slate-400">
-                              {new Date(conv.lastMessage.dateIso).toLocaleDateString("zh-CN", {
-                                month: "numeric",
-                                day: "numeric",
-                              })}
-                            </span>
+                              {conv.displayName.slice(0, 1).toUpperCase()}
+                            </div>
+                            {conv.unreadCount > 0 && (
+                              <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[9.5px] font-bold text-white ring-2 ring-white dark:ring-slate-900">
+                                {conv.unreadCount}
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-0.5 flex items-center justify-between gap-2">
-                            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                              {isOutgoingMessage(conv.lastMessage, accountMap) ? "我：" : ""}
-                              {conv.lastMessage.subject || conv.lastMessage.snippet}
-                            </p>
-                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                              {conv.messages.length}
-                            </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`truncate text-xs ${
+                                  conv.unreadCount > 0
+                                    ? "font-bold text-slate-950 dark:text-white"
+                                    : "font-semibold text-slate-800 dark:text-slate-200"
+                                }`}
+                              >
+                                {conv.displayName}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10.5px] text-slate-400">
+                                {new Date(conv.lastMessage.dateIso).toLocaleDateString("zh-CN", {
+                                  month: "numeric",
+                                  day: "numeric",
+                                })}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between gap-2">
+                              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {isOutgoingMessage(conv.lastMessage, accountMap) ? "我：" : ""}
+                                {conv.lastMessage.subject || conv.lastMessage.snippet}
+                              </p>
+                              <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                {conv.messages.length}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteConversation(conv);
+                          }}
+                          title="删除整个会话（同步删除服务器与邮箱账号数据）"
+                          className="shrink-0 rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     );
                   })
                 )
@@ -1350,7 +1427,7 @@ export default function App() {
                   return (
                     <div
                       key={msg.id}
-                      className={`relative flex items-start gap-2.5 px-3.5 py-3 transition ${
+                      className={`group relative flex items-start gap-2.5 px-3.5 py-3 transition ${
                         active
                           ? "bg-blue-50/90 dark:bg-blue-950/40"
                           : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
@@ -1412,6 +1489,17 @@ export default function App() {
                           {msg.snippet}
                         </p>
                       </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(msg);
+                        }}
+                        title="删除邮件（同步删除服务器与邮箱账号数据）"
+                        className="mt-0.5 shrink-0 rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   );
                 })
@@ -1442,6 +1530,8 @@ export default function App() {
                 onOpenFullCompose={(msg) => openCompose("reply", msg)}
                 onMarkConversationRead={handleMarkConversationRead}
                 onToggleStar={(msg) => void handleToggleStar(msg)}
+                onDeleteMessage={(msg) => void handleDelete(msg)}
+                onDeleteConversation={(conv) => void handleDeleteConversation(conv)}
                 defaultPlainMode={chatDefaultPlain}
                 defaultRemoteImages={autoRemoteImages}
                 darkMode={darkMode}

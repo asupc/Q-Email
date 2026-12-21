@@ -830,16 +830,77 @@ pub async fn sync_inbox_headers_only(
     Ok(bundles)
 }
 
-/// 远端删除邮件：标记 \Deleted 并执行 EXPUNGE（与本地移入回收站联动）
-pub async fn mark_remote_deleted(account: &Account, secret: &str, uid: i64) -> Result<()> {
-    if uid <= 0 {
-        return Ok(());
+/// 按文件夹角色（inbox/sent/drafts/trash/junk/自定义文件夹）批量从远端 IMAP 邮箱永久删除邮件
+pub async fn delete_remote_messages(
+    account: &Account,
+    secret: &str,
+    items: &[(String, i64)],
+) -> Result<usize> {
+    let mut by_role: std::collections::BTreeMap<String, Vec<i64>> =
+        std::collections::BTreeMap::new();
+    for (role, uid) in items {
+        if *uid > 0 {
+            let entry = by_role.entry(role.clone()).or_default();
+            if !entry.contains(uid) {
+                entry.push(*uid);
+            }
+        }
     }
+    if by_role.is_empty() {
+        return Ok(0);
+    }
+
     let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
     session.login(account, secret).await?;
-    session.store_flags(uid, &["\\Deleted"], &[]).await?;
-    let _ = session.command("EXPUNGE").await;
+
+    let needs_list = by_role.keys().any(|r| r != "inbox");
+    let list_lines = if needs_list {
+        session.command(r#"LIST "" "*""#).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut deleted_count = 0usize;
+    for (role, uids) in by_role {
+        let remote_folder = if role.eq_ignore_ascii_case("inbox") {
+            Some("INBOX".to_string())
+        } else if let Some(found) = find_folder_in_list_by_role(&list_lines, &role) {
+            Some(found)
+        } else {
+            // 兜底：若 role 本身就是自定义远端文件夹名
+            list_lines
+                .iter()
+                .filter_map(|l| extract_list_mailbox_name(l))
+                .find(|n| n.eq_ignore_ascii_case(&role))
+        };
+
+        let Some(folder_name) = remote_folder else {
+            continue;
+        };
+        if session.select_folder_exists(&folder_name).await.is_err() {
+            continue;
+        }
+        for chunk in uids.chunks(100) {
+            let uid_set = chunk
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let cmd = format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", uid_set);
+            if session.command(&cmd).await.is_ok() {
+                deleted_count += chunk.len();
+            }
+        }
+        let _ = session.command("EXPUNGE").await;
+    }
+
     session.logout().await;
+    Ok(deleted_count)
+}
+
+/// 远端删除单封收件箱邮件（兼容旧调用方）
+pub async fn mark_remote_deleted(account: &Account, secret: &str, uid: i64) -> Result<()> {
+    let _ = delete_remote_messages(account, secret, &[("inbox".to_string(), uid)]).await?;
     Ok(())
 }
 

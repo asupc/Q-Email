@@ -360,7 +360,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             type="button"
             onClick={() => onDelete(message)}
             className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/30"
-            title="删除"
+            title="删除邮件（同步删除服务器与邮箱账号数据）"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -432,9 +432,32 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                       </span>
                       <span className="truncate text-slate-500">{prev.snippet}</span>
                     </div>
-                    <time className="ml-3 shrink-0 font-mono text-[11px] text-slate-400">
-                      {new Date(prev.dateIso).toLocaleString("zh-CN")}
-                    </time>
+                    <div className="ml-3 flex shrink-0 items-center gap-2">
+                      <time className="font-mono text-[11px] text-slate-400">
+                        {new Date(prev.dateIso).toLocaleString("zh-CN")}
+                      </time>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDelete(prev);
+                          setThreadMessages((list) => list.filter((item) => item.id !== prev.id));
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onDelete(prev);
+                            setThreadMessages((list) => list.filter((item) => item.id !== prev.id));
+                          }
+                        }}
+                        title="删除此历史邮件（同步删除服务器与邮箱账号数据）"
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </span>
+                    </div>
                   </button>
                   {open && (
                     <div className="border-t border-slate-200 px-4 py-3 text-xs leading-relaxed text-slate-700 dark:border-slate-700 dark:text-slate-300">
