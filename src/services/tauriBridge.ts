@@ -242,9 +242,36 @@ const localMailApi = {
 
   async listMessagesCached(
     _accountId: string | null,
-    _folderRole: string
+    _folderRole: string,
+    _limit = 500
   ): Promise<EmailMessage[]> {
     return [];
+  },
+
+  async listMessagesPage(
+    accountId: string | null,
+    folderRole: string,
+    options?: {
+      limit?: number;
+      offset?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<{
+    items: EmailMessage[];
+    totalCount: number;
+    hasMore: boolean;
+    fromCache: boolean;
+  }> {
+    const limit = options?.limit ?? 50;
+    const offset = options?.offset ?? 0;
+    const all = await this.listMessages(accountId, folderRole);
+    const items = all.slice(offset, offset + limit);
+    return {
+      items,
+      totalCount: all.length,
+      hasMore: offset + items.length < all.length,
+      fromCache: false,
+    };
   },
 
   async listMessagesChunked(

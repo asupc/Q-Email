@@ -14,6 +14,15 @@ use crate::models::{
 };
 use crate::{MailError, Result};
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDigest {
+    pub total_count: i64,
+    pub window_count: i64,
+    pub unread_count: i64,
+    pub fingerprint: String,
+}
+
 pub struct MailDatabase {
     conn: Mutex<Connection>,
 }
@@ -565,11 +574,11 @@ impl MailDatabase {
         if folder_role == "starred" {
             let sql = match account_id {
                 Some(_) => format!(
-                    "SELECT {} FROM messages WHERE account_id = ?1 AND is_starred = 1 ORDER BY date_iso DESC LIMIT ?2 OFFSET ?3",
+                    "SELECT {} FROM messages WHERE account_id = ?1 AND is_starred = 1 ORDER BY date_iso DESC, id DESC LIMIT ?2 OFFSET ?3",
                     cols
                 ),
                 None => format!(
-                    "SELECT {} FROM messages WHERE is_starred = 1 ORDER BY date_iso DESC LIMIT ?1 OFFSET ?2",
+                    "SELECT {} FROM messages WHERE is_starred = 1 ORDER BY date_iso DESC, id DESC LIMIT ?1 OFFSET ?2",
                     cols
                 ),
             };
@@ -586,11 +595,11 @@ impl MailDatabase {
 
         let sql = match account_id {
             Some(_) => format!(
-                "SELECT {} FROM messages WHERE account_id = ?1 AND folder_role = ?2 ORDER BY date_iso DESC LIMIT ?3 OFFSET ?4",
+                "SELECT {} FROM messages WHERE account_id = ?1 AND folder_role = ?2 ORDER BY date_iso DESC, id DESC LIMIT ?3 OFFSET ?4",
                 cols
             ),
             None => format!(
-                "SELECT {} FROM messages WHERE folder_role = ?1 ORDER BY date_iso DESC LIMIT ?2 OFFSET ?3",
+                "SELECT {} FROM messages WHERE folder_role = ?1 ORDER BY date_iso DESC, id DESC LIMIT ?2 OFFSET ?3",
                 cols
             ),
         };
@@ -609,6 +618,114 @@ impl MailDatabase {
             .collect::<std::result::Result<Vec<_>, _>>()?
         };
         Ok(rows)
+    }
+
+    /// 计算指定文件夹与窗口的轻量级指纹（<1ms），供客户端先比对本地缓存再决定是否拉取邮件列表
+    pub fn get_folder_digest(
+        &self,
+        account_id: Option<&str>,
+        folder_role: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<FolderDigest> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let safe_limit = limit.clamp(1, 5000);
+        let safe_offset = offset.max(0);
+
+        let (total_count, unread_count): (i64, i64) = if folder_role == "starred" {
+            match account_id {
+                Some(aid) => conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM messages WHERE account_id = ?1 AND is_starred = 1",
+                    params![aid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?,
+                None => conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM messages WHERE is_starred = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?,
+            }
+        } else {
+            match account_id {
+                Some(aid) => conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM messages WHERE account_id = ?1 AND folder_role = ?2",
+                    params![aid, folder_role],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?,
+                None => conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM messages WHERE folder_role = ?1",
+                    params![folder_role],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?,
+            }
+        };
+
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut window_count: i64 = 0;
+        let mut feed_row = |id: String,
+                            is_read: i32,
+                            is_starred: i32,
+                            role: String,
+                            date_iso: String,
+                            has_att: i32| {
+            let line = format!(
+                "{}|{}|{}|{}|{}|{}\n",
+                id,
+                if is_read != 0 { 1 } else { 0 },
+                if is_starred != 0 { 1 } else { 0 },
+                role,
+                date_iso,
+                if has_att != 0 { 1 } else { 0 },
+            );
+            for b in line.as_bytes() {
+                hash ^= *b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            window_count += 1;
+        };
+
+        if folder_role == "starred" {
+            if let Some(aid) = account_id {
+                let mut stmt = conn.prepare(
+                    "SELECT id, is_read, is_starred, folder_role, date_iso, has_attachments FROM messages WHERE account_id = ?1 AND is_starred = 1 ORDER BY date_iso DESC, id DESC LIMIT ?2 OFFSET ?3",
+                )?;
+                let mut rows = stmt.query(params![aid, safe_limit, safe_offset])?;
+                while let Some(r) = rows.next()? {
+                    feed_row(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, is_read, is_starred, folder_role, date_iso, has_attachments FROM messages WHERE is_starred = 1 ORDER BY date_iso DESC, id DESC LIMIT ?1 OFFSET ?2",
+                )?;
+                let mut rows = stmt.query(params![safe_limit, safe_offset])?;
+                while let Some(r) = rows.next()? {
+                    feed_row(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+                }
+            }
+        } else if let Some(aid) = account_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, is_read, is_starred, folder_role, date_iso, has_attachments FROM messages WHERE account_id = ?1 AND folder_role = ?2 ORDER BY date_iso DESC, id DESC LIMIT ?3 OFFSET ?4",
+            )?;
+            let mut rows = stmt.query(params![aid, folder_role, safe_limit, safe_offset])?;
+            while let Some(r) = rows.next()? {
+                feed_row(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, is_read, is_starred, folder_role, date_iso, has_attachments FROM messages WHERE folder_role = ?1 ORDER BY date_iso DESC, id DESC LIMIT ?2 OFFSET ?3",
+            )?;
+            let mut rows = stmt.query(params![folder_role, safe_limit, safe_offset])?;
+            while let Some(r) = rows.next()? {
+                feed_row(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+            }
+        }
+
+        Ok(FolderDigest {
+            total_count,
+            window_count,
+            unread_count,
+            fingerprint: format!("{:016x}", hash),
+        })
     }
 
     /// 按 ID 批量获取完整邮件正文（供阅读窗格与会话模式按需加载）
@@ -1886,5 +2003,17 @@ mod tests {
         assert_eq!(full.len(), 2);
         assert_eq!(full[0].body_text, "full body 5");
         assert_eq!(full[0].body_html.as_deref(), Some("<p>html 5</p>"));
+
+        let d1 = db.get_folder_digest(Some(&acc.id), "inbox", 2, 0).unwrap();
+        assert_eq!(d1.total_count, 5);
+        assert_eq!(d1.window_count, 2);
+        assert_eq!(d1.unread_count, 5);
+        let d1_again = db.get_folder_digest(Some(&acc.id), "inbox", 2, 0).unwrap();
+        assert_eq!(d1.fingerprint, d1_again.fingerprint);
+
+        db.set_read("p5", true).unwrap();
+        let d2 = db.get_folder_digest(Some(&acc.id), "inbox", 2, 0).unwrap();
+        assert_eq!(d2.unread_count, 4);
+        assert_ne!(d1.fingerprint, d2.fingerprint);
     }
 }

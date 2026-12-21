@@ -21,6 +21,7 @@ import {
   cacheGetMessage,
   cacheGetMessagesByIds,
   cacheListMessages,
+  computeMessagesFingerprint,
   cacheListThreadMessages,
   cacheMessages,
   cachePatchMessage,
@@ -319,6 +320,23 @@ function subscribeWs(eventName: string, handler: WsHandler): () => void {
   };
 }
 
+export interface FolderDigest {
+  totalCount: number;
+  windowCount: number;
+  unreadCount: number;
+  fingerprint: string;
+}
+
+export interface FolderPageResult {
+  items: EmailMessage[];
+  totalCount: number;
+  hasMore: boolean;
+  fromCache: boolean;
+}
+
+// 并发请求去重：同一文件夹与分页窗口正在校验/拉取时复用同一个 Promise
+const inFlightPageSync = new Map<string, Promise<FolderPageResult>>();
+
 export const remoteMailApi = {
   listProviders: () =>
     readWithCache(
@@ -404,11 +422,147 @@ export const remoteMailApi = {
     ),
   listMessagesCached: async (
     accountId: string | null,
-    folderRole: string
+    folderRole: string,
+    limit = 500
   ): Promise<EmailMessage[]> => {
     const server = getActiveCacheServerUrl();
     if (!server) return [];
-    return cacheListMessages(server, accountId, folderRole);
+    return cacheListMessages(server, accountId, folderRole, limit);
+  },
+  /**
+   * 懒加载 + 服务端指纹对比：
+   * 1. 先请求超轻量的 /messages/digest（约 120 字节），与本地缓存指纹比对；
+   * 2. 若指纹一致，0 次 /messages 请求，直接返回本地缓存；
+   * 3. 仅当服务端有新增/已读/星标/删除变化时，才按需拉取当前这一页数据。
+   */
+  listMessagesPage: async (
+    accountId: string | null,
+    folderRole: string,
+    options?: {
+      limit?: number;
+      offset?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<FolderPageResult> => {
+    const limit = options?.limit ?? 50;
+    const offset = options?.offset ?? 0;
+    const server = getActiveCacheServerUrl();
+
+    if (isOfflineReadOnlyMode()) {
+      const allCached = server
+        ? await cacheListMessages(server, accountId, folderRole, offset + limit + 1)
+        : [];
+      const items = allCached.slice(offset, offset + limit);
+      return {
+        items,
+        totalCount: allCached.length,
+        hasMore: allCached.length > offset + items.length,
+        fromCache: true,
+      };
+    }
+
+    const dedupKey = `${server}::${accountId ?? "all"}::${folderRole}::${offset}::${limit}`;
+    const existing = inFlightPageSync.get(dedupKey);
+    if (existing) {
+      return existing;
+    }
+
+    const task = (async (): Promise<FolderPageResult> => {
+      try {
+        const cachedAll = server
+          ? await cacheListMessages(server, accountId, folderRole, Math.max(offset + limit, 500))
+          : [];
+        const cachedSlice = cachedAll.slice(offset, offset + limit);
+
+        // 先尝试指纹对比（兼容旧版服务端 404 回退）
+        let digest: FolderDigest | null = null;
+        try {
+          const dqs = new URLSearchParams({
+            folderRole,
+            limit: String(limit),
+            offset: String(offset),
+          });
+          if (accountId) dqs.set("accountId", accountId);
+          digest = await apiFetch<FolderDigest>(`/messages/digest?${dqs.toString()}`);
+        } catch (err) {
+          if (err instanceof OfflineNetworkError) throw err;
+          digest = null;
+        }
+
+        if (digest) {
+          if (digest.windowCount === 0 && cachedSlice.length === 0) {
+            if (server && offset === 0) {
+              void cachePruneMissingInFolder(server, accountId, folderRole, new Set());
+            }
+            return {
+              items: [],
+              totalCount: digest.totalCount,
+              hasMore: false,
+              fromCache: true,
+            };
+          }
+          const localFp = computeMessagesFingerprint(cachedSlice);
+          if (cachedSlice.length === digest.windowCount && localFp === digest.fingerprint) {
+            return {
+              items: cachedSlice,
+              totalCount: digest.totalCount,
+              hasMore: offset + cachedSlice.length < digest.totalCount,
+              fromCache: true,
+            };
+          }
+        }
+
+        // 指纹不一致或无本地缓存：仅拉取当前这一页（includeBody=false）
+        const qs = new URLSearchParams({
+          folderRole,
+          limit: String(limit),
+          offset: String(offset),
+          includeBody: "false",
+        });
+        if (accountId) qs.set("accountId", accountId);
+        const page = await apiFetch<EmailMessage[]>(`/messages?${qs.toString()}`);
+
+        if (server && page.length > 0) {
+          await cacheMessages(server, page);
+        }
+        if (server && offset === 0 && (digest ? digest.totalCount <= page.length : page.length < limit)) {
+          void cachePruneMissingInFolder(
+            server,
+            accountId,
+            folderRole,
+            new Set(page.map((m) => m.id))
+          );
+        }
+
+        const totalCount = digest ? digest.totalCount : offset + page.length + (page.length >= limit ? 1 : 0);
+        const hasMore = digest
+          ? offset + page.length < digest.totalCount
+          : page.length >= limit;
+        return {
+          items: page,
+          totalCount,
+          hasMore,
+          fromCache: false,
+        };
+      } catch (err) {
+        if (err instanceof OfflineNetworkError && server && isOfflineCacheEnabled()) {
+          const allCached = await cacheListMessages(server, accountId, folderRole, offset + limit + 1);
+          const items = allCached.slice(offset, offset + limit);
+          return {
+            items,
+            totalCount: allCached.length,
+            hasMore: allCached.length > offset + items.length,
+            fromCache: true,
+          };
+        }
+        throw err;
+      } finally {
+        inFlightPageSync.delete(dedupKey);
+      }
+    })();
+
+    inFlightPageSync.set(dedupKey, task);
+    return task;
   },
   listMessagesChunked: async (
     accountId: string | null,
@@ -493,24 +647,54 @@ export const remoteMailApi = {
   },
   listMessages: (accountId: string | null, folderRole: string) =>
     remoteMailApi.listMessagesChunked(accountId, folderRole),
-  getMessageDetail: (messageId: string) =>
-    readWithCache(
+  getMessageDetail: async (messageId: string): Promise<EmailMessage> => {
+    const server = getActiveCacheServerUrl();
+    if (server && isOfflineCacheEnabled()) {
+      const cached = await cacheGetMessage(server, messageId);
+      if (cached && (cached.bodyText || cached.bodyHtml)) {
+        return cached;
+      }
+    }
+    return readWithCache(
       () => apiFetch<EmailMessage>(`/messages/${encodeURIComponent(messageId)}`),
-      (server, data) => cacheMessages(server, [data]),
-      async (server) => {
-        const cached = await cacheGetMessage(server, messageId);
+      (srv, data) => cacheMessages(srv, [data]),
+      async (srv) => {
+        const cached = await cacheGetMessage(srv, messageId);
         if (!cached) throw new Error("本地离线缓存中暂无该邮件正文");
         return cached;
       }
-    ),
-  getMessagesByIds: (messageIds: string[]) => {
+    );
+  },
+  getMessagesByIds: async (messageIds: string[]): Promise<EmailMessage[]> => {
     const unique = Array.from(new Set(messageIds)).filter(Boolean);
-    if (unique.length === 0) return Promise.resolve<EmailMessage[]>([]);
-    return readWithCache(
+    if (unique.length === 0) return [];
+    const server = getActiveCacheServerUrl();
+    const cachedWithBody: EmailMessage[] = [];
+    const missingIds: string[] = [];
+
+    if (server && isOfflineCacheEnabled()) {
+      const cachedList = await cacheGetMessagesByIds(server, unique);
+      const cachedMap = new Map(cachedList.map((m) => [m.id, m]));
+      for (const id of unique) {
+        const hit = cachedMap.get(id);
+        if (hit && (hit.bodyText || hit.bodyHtml)) {
+          cachedWithBody.push(hit);
+        } else {
+          missingIds.push(id);
+        }
+      }
+      if (missingIds.length === 0) {
+        return cachedWithBody;
+      }
+    } else {
+      missingIds.push(...unique);
+    }
+
+    const fetched = await readWithCache(
       async () => {
         const out: EmailMessage[] = [];
-        for (let i = 0; i < unique.length; i += 50) {
-          const batch = unique.slice(i, i + 50);
+        for (let i = 0; i < missingIds.length; i += 50) {
+          const batch = missingIds.slice(i, i + 50);
           const part = await apiFetch<EmailMessage[]>("/messages/bodies", {
             method: "POST",
             body: JSON.stringify({ messageIds: batch }),
@@ -519,9 +703,10 @@ export const remoteMailApi = {
         }
         return out;
       },
-      (server, data) => cacheMessages(server, data),
-      (server) => cacheGetMessagesByIds(server, unique)
+      (srv, data) => cacheMessages(srv, data),
+      (srv) => cacheGetMessagesByIds(srv, missingIds)
     );
+    return [...cachedWithBody, ...fetched];
   },
   listThreadMessages: (threadId: string) =>
     readWithCache(

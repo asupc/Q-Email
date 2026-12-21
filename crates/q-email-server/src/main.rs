@@ -19,7 +19,7 @@ use base64::Engine;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use futures_util::{SinkExt, StreamExt};
-use q_email_core::db::MailDatabase;
+use q_email_core::db::{FolderDigest, MailDatabase};
 use q_email_core::mail_client::{
     get_inbox_total_count, get_sent_total_count, idle_wait_once, list_remote_folders,
     delete_remote_messages, send_smtp_email, set_imap_flags, sync_folder_by_role,
@@ -557,6 +557,28 @@ struct ListMessagesQuery {
     limit: Option<i64>,
     offset: Option<i64>,
     include_body: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderDigestQuery {
+    account_id: Option<String>,
+    folder_role: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn api_folder_digest(
+    State(state): State<Arc<ServerState>>,
+    Query(q): Query<FolderDigestQuery>,
+) -> ApiResult<FolderDigest> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    state
+        .db
+        .get_folder_digest(q.account_id.as_deref(), &q.folder_role, limit, offset)
+        .map(Json)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn api_list_messages(
@@ -1618,6 +1640,7 @@ async fn main() {
         .route("/accounts/:id/sync-headers", post(api_sync_headers_fast))
         .route("/accounts/:id/remote-folders", get(api_fetch_remote_folders))
         .route("/messages", get(api_list_messages))
+        .route("/messages/digest", get(api_folder_digest))
         .route("/messages/bodies", post(api_get_messages_bodies))
         .route("/messages/search", get(api_search_messages))
         .route("/messages/batch-read", post(api_batch_read))

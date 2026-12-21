@@ -103,7 +103,16 @@ export default function App() {
   const [checkedPeerEmails, setCheckedPeerEmails] = useState<Set<string>>(new Set());
   const lastCheckedIndexRef = useRef<number | null>(null);
   const lastCheckedConvIndexRef = useRef<number | null>(null);
-  const [listRenderLimit, setListRenderLimit] = useState<number>(60);
+  const LIST_PAGE_SIZE = 50;
+  const CHAT_PAGE_SIZE = 80;
+  const [hasMoreMessages, setHasMoreMessages] = useState<boolean>(false);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState<boolean>(false);
+  const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [chatPageLimit, setChatPageLimit] = useState<number>(CHAT_PAGE_SIZE);
+  const [chatHasMore, setChatHasMore] = useState<boolean>(false);
+  const [loadingMoreChat, setLoadingMoreChat] = useState<boolean>(false);
+  const loadingMoreRef = useRef<boolean>(false);
+  const loadingMoreChatRef = useRef<boolean>(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [flushingOutbox, setFlushingOutbox] = useState(false);
@@ -359,15 +368,15 @@ export default function App() {
   );
 
   const loadChatMessages = useCallback(
-    async (accId: string | null) => {
+    async (accId: string | null, limit = CHAT_PAGE_SIZE) => {
       chatAbortRef.current?.abort();
       const ctrl = new AbortController();
       chatAbortRef.current = ctrl;
 
-      // 1. 优先展示本地 IndexedDB 缓存（零等待）
+      // 1. 优先展示本地 IndexedDB 缓存（仅取当前懒加载窗口）
       const [cachedInbox, cachedSent] = await Promise.all([
-        mailApi.listMessagesCached(accId, "inbox"),
-        mailApi.listMessagesCached(accId, "sent"),
+        mailApi.listMessagesCached(accId, "inbox", limit),
+        mailApi.listMessagesCached(accId, "sent", limit),
       ]);
       if (ctrl.signal.aborted) return;
       if (cachedInbox.length > 0 || cachedSent.length > 0) {
@@ -382,47 +391,50 @@ export default function App() {
         });
       }
 
-      // 2. 分块请求服务器摘要（includeBody=false），仅当有更新时刷新界面
-      let latestInbox: EmailMessage[] = cachedInbox;
-      let latestSent: EmailMessage[] = cachedSent;
-      const pushMergedIfChanged = () => {
-        if (ctrl.signal.aborted) return;
-        const map = new Map<string, EmailMessage>();
-        for (const m of [...latestInbox, ...latestSent]) map.set(m.id, m);
-        const sorted = Array.from(map.values()).sort((a, b) =>
-          b.dateIso.localeCompare(a.dateIso)
-        );
-        setChatMessages((prev) => {
-          const next = mergeWithLoadedBodies(sorted, prev);
-          return hasListChanged(prev, next) ? next : prev;
-        });
-      };
-
-      await Promise.all([
-        mailApi.listMessagesChunked(accId, "inbox", {
-          firstChunkSize: 50,
-          chunkSize: 100,
-          maxTotal: 500,
+      // 2. 先比对服务端文件夹指纹，仅在有更新时才请求当前页（无变化则 0 次 /messages 请求）
+      const [inboxPage, sentPage] = await Promise.all([
+        mailApi.listMessagesPage(accId, "inbox", {
+          limit,
+          offset: 0,
           signal: ctrl.signal,
-          onChunk: (acc) => {
-            latestInbox = acc;
-            pushMergedIfChanged();
-          },
         }),
-        mailApi.listMessagesChunked(accId, "sent", {
-          firstChunkSize: 50,
-          chunkSize: 100,
-          maxTotal: 500,
+        mailApi.listMessagesPage(accId, "sent", {
+          limit,
+          offset: 0,
           signal: ctrl.signal,
-          onChunk: (acc) => {
-            latestSent = acc;
-            pushMergedIfChanged();
-          },
         }),
       ]);
+      if (ctrl.signal.aborted) return;
+
+      const map = new Map<string, EmailMessage>();
+      for (const m of [...inboxPage.items, ...sentPage.items]) map.set(m.id, m);
+      const sorted = Array.from(map.values()).sort((a, b) =>
+        b.dateIso.localeCompare(a.dateIso)
+      );
+      setChatHasMore(inboxPage.hasMore || sentPage.hasMore);
+      setChatMessages((prev) => {
+        const next = mergeWithLoadedBodies(sorted, prev);
+        return hasListChanged(prev, next) ? next : prev;
+      });
     },
     [mergeWithLoadedBodies, hasListChanged]
   );
+
+  const loadMoreChatMessages = useCallback(async () => {
+    if (loadingMoreChatRef.current || !chatHasMore) return;
+    loadingMoreChatRef.current = true;
+    setLoadingMoreChat(true);
+    try {
+      const nextLimit = chatPageLimit + CHAT_PAGE_SIZE;
+      setChatPageLimit(nextLimit);
+      await loadChatMessages(selectedAccountId, nextLimit);
+    } catch {
+      // ignore transient error
+    } finally {
+      loadingMoreChatRef.current = false;
+      setLoadingMoreChat(false);
+    }
+  }, [chatHasMore, chatPageLimit, loadChatMessages, selectedAccountId]);
 
   const loadMessages = useCallback(
     async (accId: string | null, role: string, query: string) => {
@@ -432,6 +444,8 @@ export default function App() {
       setCheckedIds(new Set());
 
       if (query.trim()) {
+        setHasMoreMessages(false);
+        setServerTotalCount(null);
         const list = await mailApi.searchMessages(query);
         if (ctrl.signal.aborted) return;
         setMessages((prev) => {
@@ -448,62 +462,87 @@ export default function App() {
         return;
       }
 
-      // 1. 优先加载本地 IndexedDB 缓存立即呈现
-      const cached = await mailApi.listMessagesCached(accId, role);
+      // 会话模式只加载会话所需的收件箱+已发送懒加载窗口，避免重复拉取列表视图
+      if (viewMode === "chat") {
+        setChatPageLimit(CHAT_PAGE_SIZE);
+        await loadChatMessages(accId, CHAT_PAGE_SIZE);
+        if (ctrl.signal.aborted) return;
+        await refreshCountsAndPins(accId);
+        return;
+      }
+
+      // 1. 优先从本地 IndexedDB 缓存加载首屏（50 封），立即呈现
+      const cachedFirstPage = await mailApi.listMessagesCached(accId, role, LIST_PAGE_SIZE);
       if (ctrl.signal.aborted) return;
-      if (cached.length > 0) {
+      if (cachedFirstPage.length > 0) {
         setMessages((prev) => {
-          const next = mergeWithLoadedBodies(cached, prev);
+          const next = mergeWithLoadedBodies(cachedFirstPage, prev);
           return hasListChanged(prev, next) ? next : prev;
         });
         const curSel = selectedMessageIdRef.current;
-        if (!cached.some((m) => m.id === curSel)) {
-          setSelectedMessageId(cached[0].id);
+        if (!cachedFirstPage.some((m) => m.id === curSel)) {
+          setSelectedMessageId(cachedFirstPage[0].id);
         }
       }
 
-      // 2. 分块请求服务端最新摘要，仅当数据有变化时更新 UI
-      const finalList = await mailApi.listMessagesChunked(accId, role, {
-        firstChunkSize: 50,
-        chunkSize: 100,
-        maxTotal: 500,
+      // 2. 先比对服务端首屏指纹，无更新则 0 次 /messages 请求；有更新时仅拉取首屏 50 封
+      const pageRes = await mailApi.listMessagesPage(accId, role, {
+        limit: LIST_PAGE_SIZE,
+        offset: 0,
         signal: ctrl.signal,
-        onChunk: (accumulated) => {
-          if (ctrl.signal.aborted) return;
-          setMessages((prev) => {
-            const next = mergeWithLoadedBodies(accumulated, prev);
-            return hasListChanged(prev, next) ? next : prev;
-          });
-          const curSel = selectedMessageIdRef.current;
-          if (accumulated.length > 0 && !accumulated.some((m) => m.id === curSel)) {
-            setSelectedMessageId(accumulated[0].id);
-          }
-        },
       });
       if (ctrl.signal.aborted) return;
 
-      if (finalList.length === 0) {
+      setServerTotalCount(pageRes.totalCount);
+      setHasMoreMessages(pageRes.hasMore);
+      if (pageRes.items.length === 0) {
         setMessages((prev) => (prev.length === 0 ? prev : []));
         setSelectedMessageId(null);
+      } else {
+        setMessages((prev) => {
+          const next = mergeWithLoadedBodies(pageRes.items, prev);
+          return hasListChanged(prev, next) ? next : prev;
+        });
+        const curSel = selectedMessageIdRef.current;
+        if (!pageRes.items.some((m) => m.id === curSel)) {
+          setSelectedMessageId(pageRes.items[0].id);
+        }
       }
 
-      if (viewMode === "chat") {
-        void loadChatMessages(accId).catch(() => {});
-      }
       await refreshCountsAndPins(accId);
     },
     [refreshCountsAndPins, viewMode, mergeWithLoadedBodies, hasListChanged, loadChatMessages]
   );
 
-  useEffect(() => {
-    if (viewMode !== "chat") return;
-    if (!clientReady) return;
-    if (clientOnlyBuild && !remoteSession && !isOfflineReadOnlyMode()) return;
-    void loadChatMessages(selectedAccountId).catch(() => {});
-    return () => {
-      chatAbortRef.current?.abort();
-    };
-  }, [viewMode, selectedAccountId, clientReady, clientOnlyBuild, remoteSession, loadChatMessages]);
+  const loadMoreMessages = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMoreMessages || searchQuery.trim() || viewMode !== "list") {
+      return;
+    }
+    loadingMoreRef.current = true;
+    setLoadingMoreMessages(true);
+    try {
+      const offset = messages.length;
+      const pageRes = await mailApi.listMessagesPage(selectedAccountId, folderRole, {
+        limit: LIST_PAGE_SIZE,
+        offset,
+      });
+      setServerTotalCount(pageRes.totalCount);
+      setHasMoreMessages(pageRes.hasMore);
+      if (pageRes.items.length > 0) {
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          const appended = pageRes.items.filter((m) => !seen.has(m.id));
+          if (appended.length === 0) return prev;
+          return [...prev, ...appended];
+        });
+      }
+    } catch {
+      // ignore transient pagination error
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMoreMessages(false);
+    }
+  }, [hasMoreMessages, searchQuery, viewMode, messages.length, selectedAccountId, folderRole]);
 
   useEffect(() => {
     if (
@@ -624,7 +663,6 @@ export default function App() {
   useEffect(() => {
     if (!clientReady) return;
     if (clientOnlyBuild && !remoteSession && !isOfflineReadOnlyMode()) return;
-    setListRenderLimit(60);
     const delay = searchQuery.trim() ? 280 : 0;
     const timer = setTimeout(() => {
       void loadMessages(selectedAccountId, folderRole, searchQuery).catch(() => {});
@@ -1583,7 +1621,11 @@ export default function App() {
                     ? `会话 (${contactConversations.length})`
                     : searchQuery.trim()
                       ? `搜索 (${visibleMessages.length})`
-                      : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${visibleMessages.length})`}
+                      : `${FOLDERS.find((f) => f.role === folderRole)?.label ?? "邮件"} (${
+                          filterMode === "all" && serverTotalCount !== null && serverTotalCount > visibleMessages.length
+                            ? `${visibleMessages.length}/${serverTotalCount}`
+                            : visibleMessages.length
+                        })`}
                 </span>
                 <div
                   className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
@@ -1779,9 +1821,11 @@ export default function App() {
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollHeight - el.scrollTop - el.clientHeight < 220) {
-                  setListRenderLimit((cur) =>
-                    cur < visibleMessages.length ? cur + 60 : cur
-                  );
+                  if (viewMode === "chat") {
+                    void loadMoreChatMessages();
+                  } else {
+                    void loadMoreMessages();
+                  }
                 }
               }}
               className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/80"
@@ -1910,7 +1954,7 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                visibleMessages.slice(0, listRenderLimit).map((msg, msgIdx) => {
+                visibleMessages.map((msg, msgIdx) => {
                   const active = msg.id === selectedMessageId;
                   const checked = checkedIds.has(msg.id);
                   const acc = accountMap.get(msg.accountId);
@@ -2001,6 +2045,47 @@ export default function App() {
                     </div>
                   );
                 })
+              )}
+              {viewMode === "list" && !searchQuery.trim() && visibleMessages.length > 0 && (
+                <div className="flex items-center justify-center py-3 text-[11px] text-slate-400">
+                  {loadingMoreMessages ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <RefreshCw className="h-3 w-3 animate-spin" />
+                      正在懒加载更多邮件...
+                    </span>
+                  ) : hasMoreMessages ? (
+                    <button
+                      type="button"
+                      onClick={() => void loadMoreMessages()}
+                      className="rounded-md border border-slate-200 px-3 py-1 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      加载更多邮件（已加载 {messages.length}
+                      {serverTotalCount !== null ? ` / ${serverTotalCount}` : ""}）
+                    </button>
+                  ) : (
+                    <span>已加载全部 {messages.length} 封邮件</span>
+                  )}
+                </div>
+              )}
+              {viewMode === "chat" && contactConversations.length > 0 && (
+                <div className="flex items-center justify-center py-3 text-[11px] text-slate-400">
+                  {loadingMoreChat ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <RefreshCw className="h-3 w-3 animate-spin" />
+                      正在加载更早会话...
+                    </span>
+                  ) : chatHasMore ? (
+                    <button
+                      type="button"
+                      onClick={() => void loadMoreChatMessages()}
+                      className="rounded-md border border-slate-200 px-3 py-1 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      加载更早会话
+                    </button>
+                  ) : (
+                    <span>已加载全部会话</span>
+                  )}
+                </div>
               )}
             </div>
           </section>

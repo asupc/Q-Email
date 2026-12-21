@@ -356,10 +356,35 @@ async function listAllMessagesForServer(
   return Array.from(map.values());
 }
 
+function cmpDescAscii(a: string, b: string): number {
+  if (a === b) return 0;
+  return b > a ? 1 : -1;
+}
+
+/**
+ * 与后端 Rust MailDatabase::get_folder_digest 完全一致的 64-bit FNV-1a 指纹算法。
+ * 用于在拉取服务端邮件前先做零成本比对，无变化时直接命中本地缓存。
+ */
+export function computeMessagesFingerprint(messages: EmailMessage[]): string {
+  const MASK64 = BigInt("0xffffffffffffffff");
+  const PRIME = BigInt("0x100000001b3");
+  let hash = BigInt("0xcbf29ce484222325");
+  for (const m of messages) {
+    const line = `${m.id}|${m.isRead ? 1 : 0}|${m.isStarred ? 1 : 0}|${m.folderRole}|${m.dateIso}|${m.hasAttachments ? 1 : 0}
+`;
+    for (let i = 0; i < line.length; i += 1) {
+      hash ^= BigInt(line.charCodeAt(i) & 0xff);
+      hash = (hash * PRIME) & MASK64;
+    }
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
 export async function cacheListMessages(
   serverUrl: string,
   accountId: string | null,
-  folderRole: string
+  folderRole: string,
+  limit = 5000
 ): Promise<EmailMessage[]> {
   const all = await listAllMessagesForServer(serverUrl);
   return all
@@ -368,8 +393,8 @@ export async function cacheListMessages(
       if (folderRole === "starred") return m.isStarred;
       return m.folderRole === folderRole;
     })
-    .sort((a, b) => b.dateIso.localeCompare(a.dateIso))
-    .slice(0, 500);
+    .sort((a, b) => cmpDescAscii(a.dateIso, b.dateIso) || cmpDescAscii(a.id, b.id))
+    .slice(0, limit);
 }
 
 export async function cacheListThreadMessages(
