@@ -18,6 +18,8 @@ interface AddAccountModalProps {
   providers: ProviderPreset[];
   onClose: () => void;
   onSubmit: (input: NewAccountInput, verifyConnection: boolean) => Promise<void>;
+  /** 嵌入设置中心内展示时不渲染遮罩弹窗外框 */
+  embedded?: boolean;
 }
 
 const AUTH_OPTIONS: {
@@ -46,6 +48,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
   providers,
   onClose,
   onSubmit,
+  embedded = false,
 }) => {
   const [selected, setSelected] = useState<ProviderPreset>(providers[0]);
   const [authMethod, setAuthMethod] = useState<AuthMethod>(
@@ -173,31 +176,11 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
   const hasOAuthEndpoints = Boolean(selected.oauthAuthUrl);
   const appPasswordLinks = PROVIDER_APP_PASSWORD_LINKS[selected.id] ?? [];
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65">
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              添加邮箱账号
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              输入邮箱自动匹配服务器，支持密码直连、授权码与 OAuth 2.0 多种授权方式
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-4 overflow-y-auto px-6 py-5"
-        >
+  const formContent = (
+    <form
+      onSubmit={handleSubmit}
+      className={embedded ? "space-y-4" : "space-y-4 overflow-y-auto px-6 py-5"}
+    >
           {/* 1. 邮箱平台预设 */}
           <div>
             <label className="mb-2 block text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -524,7 +507,55 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
               </button>
             </div>
           </div>
-        </form>
+    </form>
+  );
+
+  if (embedded) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-800/30">
+        <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2.5 dark:border-slate-700">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              添加邮箱账号
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              输入邮箱自动匹配服务器，支持密码直连、授权码与 OAuth 2.0
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+          >
+            返回列表
+          </button>
+        </div>
+        {formContent}
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65">
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              添加邮箱账号
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              输入邮箱自动匹配服务器，支持密码直连、授权码与 OAuth 2.0 多种授权方式
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {formContent}
       </div>
     </div>
   );

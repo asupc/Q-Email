@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
   Check,
   CheckCheck,
   Clock,
@@ -46,6 +45,7 @@ import {
   type ContactConversation,
 } from "./components/ChatConversationPane";
 import { ComposeModal } from "./components/ComposeModal";
+import { ConfirmDialog, type ConfirmDialogOptions } from "./components/ConfirmDialog";
 import { ReadingPane } from "./components/ReadingPane";
 import { RulesModal } from "./components/RulesModal";
 import { ServerAttachmentsModal } from "./components/ServerAttachmentsModal";
@@ -174,6 +174,16 @@ export default function App() {
     () => Number(localStorage.getItem("q-email-snooze-hours")) || 2
   );
   const [listWidth, setListWidth] = useState<number>(330);
+  const [folderNavWidth, setFolderNavWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("q-email-folder-nav-width") || "192");
+    return Number.isFinite(saved) && saved >= 140 && saved <= 360 ? saved : 192;
+  });
+  const draggingFolderRef = useRef(false);
+  const [settingsStartWithAdd, setSettingsStartWithAdd] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    options: ConfirmDialogOptions;
+    onConfirm: (inputValue?: string) => Promise<void> | void;
+  } | null>(null);
   const draggingRef = useRef(false);
   const [pollMinutes, setPollMinutes] = useState<number>(5);
   const [locked, setLocked] = useState<boolean>(false);
@@ -279,11 +289,24 @@ export default function App() {
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
+      if (draggingFolderRef.current) {
+        const nextFolder = Math.min(360, Math.max(140, e.clientX - 56));
+        setFolderNavWidth(nextFolder);
+        return;
+      }
       if (!draggingRef.current) return;
-      const next = Math.min(540, Math.max(240, e.clientX - 248));
+      const navOffset = viewMode === "chat" ? 56 : 56 + folderNavWidth;
+      const next = Math.min(540, Math.max(240, e.clientX - navOffset));
       setListWidth(next);
     };
     const onUp = () => {
+      if (draggingFolderRef.current) {
+        draggingFolderRef.current = false;
+        setFolderNavWidth((cur) => {
+          localStorage.setItem("q-email-folder-nav-width", String(Math.round(cur)));
+          return cur;
+        });
+      }
       draggingRef.current = false;
     };
     window.addEventListener("mousemove", onMove);
@@ -292,7 +315,7 @@ export default function App() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, []);
+  }, [viewMode, folderNavWidth]);
 
   const accountMap = useMemo(() => {
     const map = new Map<string, Account>();
@@ -1104,20 +1127,6 @@ export default function App() {
     }
   };
 
-  const handleExportMbox = async () => {
-    const content = await mailApi.exportFolderMbox(selectedAccountId, folderRole);
-    const blob = new Blob([content], { type: "application/mbox" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `Q-Email-${folderRole}.mbox`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    setStatusBanner(`已导出 ${folderRole}.mbox`);
-  };
-
   const handleMarkAllRead = async () => {
     const n = await mailApi.markAllRead(selectedAccountId, folderRole);
     await loadMessages(selectedAccountId, folderRole, searchQuery);
@@ -1270,12 +1279,8 @@ export default function App() {
     setStatusBanner(`已批量标记 ${ids.length} 封邮件为${isRead ? "已读" : "未读"}`);
   };
 
-  const handleBatchDelete = async () => {
-    const ids = Array.from(checkedIds);
+  const executeBatchDelete = async (ids: string[]) => {
     if (ids.length === 0) return;
-    if (!window.confirm(`确定彻底删除已选中的 ${ids.length} 封邮件吗？（将同步删除服务器与邮箱账号数据，且不可恢复）`)) {
-      return;
-    }
     setStatusBanner(`正在删除 ${ids.length} 封邮件...`);
     try {
       await mailApi.batchDeleteMessages(ids);
@@ -1297,6 +1302,20 @@ export default function App() {
     } catch (err) {
       setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleBatchDelete = () => {
+    const ids = Array.from(checkedIds);
+    if (ids.length === 0) return;
+    setConfirmDialog({
+      options: {
+        title: "彻底删除选中邮件",
+        description: `确定彻底删除已选中的 ${ids.length} 封邮件吗？将同步删除服务器与邮箱账号数据，且不可恢复。`,
+        confirmText: "确认删除",
+        danger: true,
+      },
+      onConfirm: () => executeBatchDelete(ids),
+    });
   };
 
   const toggleCheckConversation = (peerEmail: string, index?: number, shiftKey?: boolean) => {
@@ -1352,17 +1371,10 @@ export default function App() {
     setStatusBanner(`已将 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）标为${isRead ? "已读" : "未读"}`);
   };
 
-  const handleBatchConversationsDelete = async () => {
-    const selectedConvs = contactConversations.filter((c) => checkedPeerEmails.has(c.peerEmail));
-    const ids = Array.from(new Set(selectedConvs.flatMap((c) => c.messages.map((m) => m.id))));
-    if (ids.length === 0) return;
-    if (
-      !window.confirm(
-        `确定彻底删除已选中的 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）吗？（将同步删除服务器与邮箱账号数据，且不可恢复）`
-      )
-    ) {
-      return;
-    }
+  const executeBatchConversationsDelete = async (
+    selectedConvs: ContactConversation[],
+    ids: string[]
+  ) => {
     setStatusBanner(`正在删除 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）...`);
     try {
       await mailApi.batchDeleteMessages(ids);
@@ -1387,6 +1399,21 @@ export default function App() {
     } catch (err) {
       setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleBatchConversationsDelete = () => {
+    const selectedConvs = contactConversations.filter((c) => checkedPeerEmails.has(c.peerEmail));
+    const ids = Array.from(new Set(selectedConvs.flatMap((c) => c.messages.map((m) => m.id))));
+    if (ids.length === 0) return;
+    setConfirmDialog({
+      options: {
+        title: "彻底删除选中会话",
+        description: `确定彻底删除已选中的 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）吗？将同步删除服务器与邮箱账号数据，且不可恢复。`,
+        confirmText: "确认删除",
+        danger: true,
+      },
+      onConfirm: () => executeBatchConversationsDelete(selectedConvs, ids),
+    });
   };
 
   const handleToggleStar = async (msg: EmailMessage) => {
@@ -1446,14 +1473,7 @@ export default function App() {
     }
   };
 
-  const handleDeleteConversation = async (conv: ContactConversation) => {
-    const ids = conv.messages.map((m) => m.id);
-    if (ids.length === 0) return;
-    const confirmed = window.confirm(
-      `确定永久删除与「${conv.displayName}」的全部 ${ids.length} 封往来邮件吗？
-该操作会同步删除服务器及对应邮箱账号中的邮件数据。`
-    );
-    if (!confirmed) return;
+  const executeDeleteConversation = async (conv: ContactConversation, ids: string[]) => {
     try {
       await mailApi.batchDeleteMessages(ids);
       const idSet = new Set(ids);
@@ -1473,6 +1493,25 @@ export default function App() {
     } catch (err) {
       setStatusBanner(`删除会话失败：${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleDeleteConversation = (conv: ContactConversation) => {
+    const ids = conv.messages.map((m) => m.id);
+    if (ids.length === 0) return;
+    setConfirmDialog({
+      options: {
+        title: "删除整个会话",
+        description: `确定永久删除与「${conv.displayName}」的全部 ${ids.length} 封往来邮件吗？该操作会同步删除服务器及对应邮箱账号中的邮件数据。`,
+        confirmText: "确认删除",
+        danger: true,
+      },
+      onConfirm: () => executeDeleteConversation(conv, ids),
+    });
+  };
+
+  const handleExportAccountMbox = async (acc: Account) => {
+    const saved = await mailApi.exportFolderMbox(acc.id, "inbox");
+    setStatusBanner(`已导出「${acc.email}」.mbox 备份文件：${saved}`);
   };
 
   if (locked && savedPin) {
@@ -1793,10 +1832,10 @@ export default function App() {
             type="button"
             onClick={() => { setSelectedAccountId(null); setMobilePane("list"); setMobileMenuOpen(false); }}
             title="全部账号（统一收件箱）"
-            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition ${
               selectedAccountId === null
-                ? "bg-blue-600 text-white shadow-sm"
-                : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300"
+                ? "scale-105 bg-blue-600 text-white shadow-glow ring-[3px] ring-blue-500 ring-offset-2 ring-offset-[#EAEFF5] dark:ring-white dark:ring-offset-slate-950"
+                : "bg-white text-slate-600 opacity-70 hover:opacity-100 dark:bg-slate-900 dark:text-slate-300"
             }`}
           >
             <Layers className="h-4 w-4" />
@@ -1818,13 +1857,16 @@ export default function App() {
                 type="button"
                 onClick={() => { setSelectedAccountId(acc.id); setMobilePane("list"); setMobileMenuOpen(false); }}
                 title={`${acc.displayName} (${acc.email})`}
-                className={`relative flex h-9 w-9 items-center justify-center rounded-lg text-xs font-bold text-white transition ${
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl text-xs font-bold text-white transition ${
                   active
-                    ? "ring-2 ring-blue-600 ring-offset-2 dark:ring-offset-slate-950"
-                    : "opacity-85 hover:opacity-100"
+                    ? "scale-105 shadow-lg ring-[3px] ring-blue-500 ring-offset-2 ring-offset-[#EAEFF5] dark:ring-white dark:ring-offset-slate-950"
+                    : "opacity-55 hover:opacity-95"
                 }`}
                 style={{ backgroundColor: acc.accentColor }}
               >
+                {active && (
+                  <span className="absolute -left-[10px] top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-blue-600 dark:bg-white" />
+                )}
                 {acc.displayName.slice(0, 1).toUpperCase()}
                 {cnt > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
@@ -1846,17 +1888,25 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setShowAddAccount(true)}
-              title="添加邮箱账号"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-dashed border-slate-400 text-slate-600 transition hover:border-blue-600 hover:bg-white hover:text-blue-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-900"
+              onClick={() => {
+                setSettingsStartWithAdd(true);
+                setShowAccountSettings(true);
+              }}
+              title="在设置中心添加邮箱账号"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-slate-400 text-slate-600 transition hover:border-blue-600 hover:bg-white hover:text-blue-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-900"
             >
               <Plus className="h-4 w-4" />
             </button>
           </div>
         </aside>
 
-        {/* 文件夹导航（含未读角标 + 导出 .mbox） */}
-        <nav className="flex w-48 shrink-0 flex-col border-r border-slate-200 bg-[#F7F9FC] px-2.5 py-3 dark:border-slate-800 dark:bg-slate-900/70">
+        {/* 文件夹导航（会话模式自动隐藏；列表模式支持拖拽调宽） */}
+        {viewMode !== "chat" && (
+        <>
+        <nav
+          style={!isMobileViewport ? { width: `${folderNavWidth}px` } : undefined}
+          className="flex w-48 shrink-0 flex-col border-r border-slate-200 bg-[#F7F9FC] px-2.5 py-3 md:w-auto dark:border-slate-800 dark:bg-slate-900/70"
+        >
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="truncate text-xs font-semibold text-slate-500 dark:text-slate-400">
               {selectedAccountId
@@ -1914,33 +1964,21 @@ export default function App() {
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              setShowServerAttachments(true);
-            }}
-            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 py-1.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100/70 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
-          >
-            <HardDrive className="h-3.5 w-3.5" />
-            服务器附件库
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleExportMbox()}
-            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          >
-            <Archive className="h-3.5 w-3.5" />
-            备份当前文件夹 (.mbox)
-          </button>
-
           {statusBanner && (
-            <div className="mt-auto rounded-md border border-slate-200 bg-white p-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+            <div className="mt-auto rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
               {statusBanner}
             </div>
           )}
         </nav>
+        <div
+          onMouseDown={() => {
+            draggingFolderRef.current = true;
+          }}
+          title="拖拽调整文件夹导航宽度"
+          className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-blue-500/40 md:block"
+        />
+        </>
+        )}
         </div>
 
         {/* 主内容区：支持右侧 / 底部布局与拖拽调宽（移动端单栏切换） */}
@@ -2291,13 +2329,20 @@ export default function App() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              const input = window.prompt(
-                                `修改会话标题（留空恢复默认「${conv.defaultName}」）`,
-                                conv.customTitle ?? conv.displayName
-                              );
-                              if (input !== null) {
-                                void handleRenameConversation(conv.peerEmail, input);
-                              }
+                              setConfirmDialog({
+                                options: {
+                                  title: "修改会话标题",
+                                  description: `留空并保存可恢复默认名称「${conv.defaultName}」`,
+                                  confirmText: "保存",
+                                  inputMode: {
+                                    defaultValue: conv.customTitle ?? conv.displayName,
+                                    placeholder: conv.defaultName,
+                                    allowEmpty: true,
+                                  },
+                                },
+                                onConfirm: (val) =>
+                                  handleRenameConversation(conv.peerEmail, val ?? ""),
+                              });
                             }}
                             title="修改会话标题"
                             className="rounded p-1 text-slate-400 transition hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 dark:hover:text-blue-400"
@@ -2679,9 +2724,25 @@ export default function App() {
         />
       )}
 
+      {confirmDialog && (
+        <ConfirmDialog
+          options={confirmDialog.options}
+          onCancel={() => setConfirmDialog(null)}
+          onConfirm={(val) => {
+            const fn = confirmDialog.onConfirm;
+            setConfirmDialog(null);
+            void fn(val);
+          }}
+        />
+      )}
+
       {showAccountSettings && (
         <AccountSettingsModal
           accounts={accounts}
+          providers={providers}
+          initialShowAddAccount={settingsStartWithAdd}
+          onSubmitNewAccount={handleAddAccount}
+          onBackupAccountMbox={handleExportAccountMbox}
           settings={{
             darkMode,
             themeSkin,
@@ -2701,7 +2762,10 @@ export default function App() {
           onOpenRules={() => setShowRules(true)}
           onOpenServerLogin={() => setShowServerLogin(true)}
           onOpenVault={() => setShowServerAttachments(true)}
-          onClose={() => setShowAccountSettings(false)}
+          onClose={() => {
+            setShowAccountSettings(false);
+            setSettingsStartWithAdd(false);
+          }}
           onAddAccount={() => setShowAddAccount(true)}
           onDeleteAccount={handleDeleteAccount}
           onSecretUpdated={handleSecretUpdated}

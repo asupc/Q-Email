@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Archive,
   Bell,
   Check,
   CheckCircle2,
@@ -33,8 +34,10 @@ import {
 } from "../services/offlineCache";
 import { getRemoteSession, isOfflineMode } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
+import { AddAccountModal } from "./AddAccountModal";
+import { ConfirmDialog, type ConfirmDialogOptions } from "./ConfirmDialog";
 import { THEME_SKINS, type ThemeSkinId } from "../styles/themeSkins";
-import type { Account, AuthMethod } from "../types/mail";
+import type { Account, AuthMethod, NewAccountInput, ProviderPreset } from "../types/mail";
 
 export type ReadingFontSize = "sm" | "md" | "lg";
 
@@ -53,10 +56,13 @@ export interface AppSettingsSnapshot {
 
 interface AccountSettingsModalProps {
   accounts: Account[];
+  providers?: ProviderPreset[];
   settings: AppSettingsSnapshot;
   onUpdateSettings: (patch: Partial<AppSettingsSnapshot>) => void;
   onClose: () => void;
   onAddAccount: () => void;
+  onSubmitNewAccount?: (input: NewAccountInput, verifyConnection: boolean) => Promise<void>;
+  onBackupAccountMbox?: (account: Account) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onSecretUpdated: (account: Account) => Promise<void>;
   onAccountUpdated?: (account: Account) => void;
@@ -65,6 +71,7 @@ interface AccountSettingsModalProps {
   onOpenRules?: () => void;
   onOpenServerLogin?: () => void;
   onOpenVault?: () => void;
+  initialShowAddAccount?: boolean;
 }
 
 type SettingsTab = "accounts" | "appearance" | "sync" | "server" | "security";
@@ -87,10 +94,13 @@ const TABS: { id: SettingsTab; label: string; icon: React.ComponentType<{ classN
 
 export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   accounts,
+  providers = [],
   settings,
   onUpdateSettings,
   onClose,
   onAddAccount,
+  onSubmitNewAccount,
+  onBackupAccountMbox,
   onDeleteAccount,
   onSecretUpdated,
   onAccountUpdated,
@@ -99,8 +109,61 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   onOpenRules,
   onOpenServerLogin,
   onOpenVault,
+  initialShowAddAccount = false,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>("accounts");
+  const [showAddForm, setShowAddForm] = useState<boolean>(initialShowAddAccount);
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmDialogOptions;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [modalSize, setModalSize] = useState<{ width: number; height: number }>(() => {
+    try {
+      const raw = localStorage.getItem("q-email-settings-size");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { width?: number; height?: number };
+        if (parsed.width && parsed.height) {
+          return {
+            width: Math.max(580, Math.min(window.innerWidth - 32, parsed.width)),
+            height: Math.max(460, Math.min(window.innerHeight - 32, parsed.height)),
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      width: Math.min(840, window.innerWidth - 32),
+      height: Math.min(640, window.innerHeight - 48),
+    };
+  });
+
+  const startResizeModal = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = modalSize.width;
+    const startH = modalSize.height;
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(580, Math.min(window.innerWidth - 24, startW + (ev.clientX - startX)));
+      const nextH = Math.max(460, Math.min(window.innerHeight - 24, startH + (ev.clientY - startY)));
+      setModalSize({ width: nextW, height: nextH });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setModalSize((cur) => {
+        try {
+          localStorage.setItem("q-email-settings-size", JSON.stringify(cur));
+        } catch {
+          // ignore
+        }
+        return cur;
+      });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [profileEditingId, setProfileEditingId] = useState<string | null>(null);
   const [profileName, setProfileName] = useState("");
@@ -313,10 +376,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     void refreshCacheStats();
   };
 
-  const handleClearCache = async () => {
-    if (!window.confirm("确定清空本机所有已缓存的离线邮件与附件副本吗？云端数据不受影响。")) {
-      return;
-    }
+  const executeClearCache = async () => {
     setClearingCache(true);
     try {
       await clearOfflineCache();
@@ -327,6 +387,18 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     } finally {
       setClearingCache(false);
     }
+  };
+
+  const handleClearCache = () => {
+    setConfirmState({
+      options: {
+        title: "清空本机离线缓存",
+        description: "确定清空本机所有已缓存的离线邮件与附件副本吗？云端数据不受影响。",
+        confirmText: "确认清空",
+        danger: true,
+      },
+      onConfirm: executeClearCache,
+    });
   };
 
   const handleSaveAppLock = async () => {
@@ -344,7 +416,15 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-[2px] sm:p-4 dark:bg-black/70">
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+      <div
+        style={{
+          width: `${modalSize.width}px`,
+          height: `${modalSize.height}px`,
+          maxWidth: "calc(100vw - 24px)",
+          maxHeight: "calc(100vh - 24px)",
+        }}
+        className="relative flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+      >
         {/* 顶栏 */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -378,6 +458,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                   type="button"
                   onClick={() => {
                     setActiveTab(id);
+                    setShowAddForm(false);
                     setFeedback(null);
                     if (id === "server") void refreshCacheStats();
                   }}
@@ -411,7 +492,18 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             {/* Tab 1: 账号管理 */}
             {activeTab === "accounts" && (
               <div className="space-y-3">
-                {accounts.length === 0 ? (
+                {showAddForm && onSubmitNewAccount && providers.length > 0 ? (
+                  <AddAccountModal
+                    embedded
+                    providers={providers}
+                    onClose={() => setShowAddForm(false)}
+                    onSubmit={async (input, verifyConnection) => {
+                      await onSubmitNewAccount(input, verifyConnection);
+                      setShowAddForm(false);
+                      setFeedback({ type: "ok", text: `已成功添加邮箱账号：${input.email}` });
+                    }}
+                  />
+                ) : accounts.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
                     尚未绑定邮箱账号，点击下方「添加账号」即可接入。
                   </div>
@@ -475,6 +567,34 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                               <Zap className="h-3.5 w-3.5" />
                               快同步
                             </button>
+                            {onBackupAccountMbox && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  setBusyId(acc.id);
+                                  try {
+                                    await onBackupAccountMbox(acc);
+                                    setFeedback({
+                                      type: "ok",
+                                      text: `已导出「${acc.email}」的 .mbox 备份文件`,
+                                    });
+                                  } catch (err) {
+                                    setFeedback({
+                                      type: "err",
+                                      text: err instanceof Error ? err.message : String(err),
+                                    });
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                title="备份该账号收件箱邮件为 .mbox 文件"
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                              >
+                                <Archive className="h-3.5 w-3.5" />
+                                备份
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1210,8 +1330,14 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onClose();
-                onAddAccount();
+                if (onSubmitNewAccount && providers.length > 0) {
+                  setActiveTab("accounts");
+                  setShowAddForm(true);
+                  setFeedback(null);
+                } else {
+                  onClose();
+                  onAddAccount();
+                }
               }}
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
@@ -1227,7 +1353,30 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 右下角拖拽调整设置窗口宽高手柄 */}
+        <div
+          onMouseDown={startResizeModal}
+          title="拖拽调整设置中心宽高"
+          className="absolute bottom-0 right-0 hidden h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-slate-400 hover:text-blue-600 sm:flex dark:text-slate-500"
+        >
+          <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M11 3L3 11M11 7L7 11" strokeLinecap="round" />
+          </svg>
+        </div>
       </div>
+
+      {confirmState && (
+        <ConfirmDialog
+          options={confirmState.options}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => {
+            const fn = confirmState.onConfirm;
+            setConfirmState(null);
+            void fn();
+          }}
+        />
+      )}
     </div>
   );
 };

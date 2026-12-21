@@ -16,6 +16,7 @@ import {
   serverVaultApi,
   triggerBase64Download,
 } from "../services/remoteApi";
+import { ConfirmDialog } from "./ConfirmDialog";
 import type { SavedAttachmentItem } from "../types/mail";
 
 interface ServerAttachmentsModalProps {
@@ -54,6 +55,7 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
   const [uploadNote, setUploadNote] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<SavedAttachmentItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -157,10 +159,7 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
     }
   };
 
-  const handleDelete = async (item: SavedAttachmentItem) => {
-    if (!window.confirm(`确定从服务器附件库永久删除「${item.filename}」吗？`)) {
-      return;
-    }
+  const executeDelete = async (item: SavedAttachmentItem) => {
     setBusyId(item.id);
     setError(null);
     try {
@@ -172,6 +171,10 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleDelete = (item: SavedAttachmentItem) => {
+    setConfirmDeleteItem(item);
   };
 
   return (
@@ -451,6 +454,22 @@ export const ServerAttachmentsModal: React.FC<ServerAttachmentsModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {confirmDeleteItem && (
+        <ConfirmDialog
+          options={{
+            title: "永久删除附件",
+            description: `确定从服务器附件库永久删除「${confirmDeleteItem.filename}」吗？删除后无法恢复。`,
+            confirmText: "确认删除",
+            danger: true,
+          }}
+          onCancel={() => setConfirmDeleteItem(null)}
+          onConfirm={() => {
+            const target = confirmDeleteItem;
+            setConfirmDeleteItem(null);
+            void executeDelete(target);
+          }}
+        />
       )}
     </div>
   );
