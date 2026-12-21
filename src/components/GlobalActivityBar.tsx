@@ -49,7 +49,7 @@ export const GlobalActivityBar: React.FC = () => {
       </div>
 
       {/* 右下角轻量任务状态胶囊 */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[90] flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-lg backdrop-blur-md dark:border-slate-700/90 dark:bg-slate-900/95 dark:text-slate-200">
+      <div className="animate-toast-enter pointer-events-none fixed bottom-4 right-4 z-[90] flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-lg backdrop-blur-md dark:border-slate-700/90 dark:bg-slate-900/95 dark:text-slate-200">
         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
         <span className="max-w-[220px] truncate">{current.label}</span>
         {extraCount > 0 && (

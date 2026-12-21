@@ -385,7 +385,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div key={message.id} className="animate-pane-enter flex-1 overflow-y-auto px-6 py-5">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-lg font-bold leading-snug text-slate-900 dark:text-slate-100">
             {message.subject}

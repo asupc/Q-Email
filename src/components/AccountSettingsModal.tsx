@@ -417,7 +417,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-[2px] sm:p-4 dark:bg-black/70">
+    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-[2px] sm:p-4 dark:bg-black/70">
       <div
         style={{
           width: `${modalSize.width}px`,
@@ -425,7 +425,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
           maxWidth: "calc(100vw - 24px)",
           maxHeight: "calc(100vh - 24px)",
         }}
-        className="relative flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="animate-modal-enter relative flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
       >
         {/* 顶栏 */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
@@ -478,10 +478,11 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
           </aside>
 
           <div
+            key={activeTab}
             className={
               activeTab === "vault"
-                ? "flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4"
-                : "flex-1 space-y-3 overflow-y-auto px-5 py-4"
+                ? "animate-pane-enter flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4"
+                : "animate-pane-enter flex-1 space-y-3 overflow-y-auto px-5 py-4"
             }
           >
             {feedback && (

@@ -815,7 +815,8 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-5 py-5"
       >
-        <div ref={contentWrapperRef} className="space-y-4">
+        <div ref={contentWrapperRef}>
+        <div key={conversation.peerEmail} className="animate-pane-enter space-y-4">
         {hiddenOlderCount > 0 && (
           <div className="flex items-center justify-center gap-2 pb-1">
             <button
@@ -997,6 +998,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
             </div>
           );
         })}
+        </div>
         </div>
       </div>
 

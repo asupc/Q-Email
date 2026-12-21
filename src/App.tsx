@@ -2276,7 +2276,7 @@ export default function App() {
                             conv,
                           });
                         }}
-                        className={`group relative flex w-full items-center gap-2 px-3 py-3 transition ${
+                        className={`group relative flex w-full items-center gap-2 px-3 py-3 transition-colors duration-200 ease-out ${
                           checked
                             ? "bg-blue-50/70 dark:bg-blue-950/30"
                             : active
@@ -2754,7 +2754,7 @@ export default function App() {
           style={{ left: `${convContextMenu.x}px`, top: `${convContextMenu.y}px` }}
           onMouseDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-[80] w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="animate-menu-enter fixed z-[80] w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <button
             type="button"

@@ -547,7 +547,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDrop(e)}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65"
+      className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] dark:bg-black/65"
     >
       <div
         style={
@@ -560,7 +560,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 maxHeight: "calc(100vh - 24px)",
               }
         }
-        className={`relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xl dark:bg-slate-900 ${
+        className={`animate-modal-enter relative flex flex-col overflow-hidden rounded-xl border bg-white shadow-2xl dark:bg-slate-900 ${
           isDraggingFiles
             ? "border-2 border-dashed border-blue-500 ring-4 ring-blue-500/20"
             : "border-slate-200 dark:border-slate-700"
