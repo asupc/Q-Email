@@ -292,15 +292,19 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
     ? Math.max(0, conversation.messages.length - visibleMessages.length)
     : 0;
 
+  const missingBodyKey = useMemo(
+    () =>
+      visibleMessages
+        .filter((m) => !m.bodyText && !m.bodyHtml)
+        .map((m) => m.id)
+        .join(","),
+    [visibleMessages]
+  );
+
   useEffect(() => {
-    if (!onRequestBodies || visibleMessages.length === 0) return;
-    const missing = visibleMessages
-      .filter((m) => !m.bodyText && !m.bodyHtml)
-      .map((m) => m.id);
-    if (missing.length > 0) {
-      onRequestBodies(missing);
-    }
-  }, [visibleMessages, onRequestBodies]);
+    if (!onRequestBodies || !missingBodyKey) return;
+    onRequestBodies(missingBodyKey.split(","));
+  }, [missingBodyKey, onRequestBodies]);
 
   if (!conversation) {
     return (

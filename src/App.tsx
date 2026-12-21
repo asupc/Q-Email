@@ -324,6 +324,8 @@ export default function App() {
   const listAbortRef = useRef<AbortController | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const bodyFetchingIdsRef = useRef<Set<string>>(new Set());
+  const bodyResolvedIdsRef = useRef<Set<string>>(new Set());
+  const bodyFailedUntilRef = useRef<Map<string, number>>(new Map());
 
   const mergeWithLoadedBodies = useCallback(
     (incoming: EmailMessage[], existing: EmailMessage[]): EmailMessage[] => {
@@ -699,17 +701,26 @@ export default function App() {
     [visibleMessages, selectedMessageId]
   );
 
-  // 列表模式按需拉取当前选中邮件的完整正文（优先复用缓存）
+  // 列表模式按需拉取当前选中邮件的完整正文（优先复用缓存，空正文或已拉取过的不再重复请求）
   useEffect(() => {
     if (!activeMessage) return;
-    if (activeMessage.bodyText || activeMessage.bodyHtml) return;
-    if (bodyFetchingIdsRef.current.has(activeMessage.id)) return;
-    bodyFetchingIdsRef.current.add(activeMessage.id);
+    const msgId = activeMessage.id;
+    if (activeMessage.bodyText || activeMessage.bodyHtml) {
+      bodyResolvedIdsRef.current.add(msgId);
+      return;
+    }
+    if (bodyResolvedIdsRef.current.has(msgId) || bodyFetchingIdsRef.current.has(msgId)) return;
+    const retryAfter = bodyFailedUntilRef.current.get(msgId) ?? 0;
+    if (Date.now() < retryAfter) return;
+
+    bodyFetchingIdsRef.current.add(msgId);
     let cancelled = false;
     void mailApi
-      .getMessageDetail(activeMessage.id)
+      .getMessageDetail(msgId)
       .then((full) => {
+        bodyResolvedIdsRef.current.add(msgId);
         if (cancelled) return;
+        if (!full.bodyText && !full.bodyHtml) return;
         setMessages((prev) =>
           prev.map((m) => (m.id === full.id ? { ...m, ...full } : m))
         );
@@ -717,39 +728,59 @@ export default function App() {
           prev.map((m) => (m.id === full.id ? { ...m, ...full } : m))
         );
       })
-      .catch(() => {})
+      .catch(() => {
+        bodyFailedUntilRef.current.set(msgId, Date.now() + 30_000);
+      })
       .finally(() => {
-        bodyFetchingIdsRef.current.delete(activeMessage.id);
+        bodyFetchingIdsRef.current.delete(msgId);
       });
     return () => {
       cancelled = true;
     };
   }, [activeMessage?.id, activeMessage?.bodyText, activeMessage?.bodyHtml]);
 
-  // 会话模式按需批量拉取当前可见气泡中尚未加载正文的邮件
+  // 会话模式按需批量拉取当前可见气泡中尚未加载正文的邮件（防止空正文或失败导致无限循环）
   const handleRequestChatBodies = useCallback((ids: string[]) => {
-    const missingIds = ids.filter((id) => !bodyFetchingIdsRef.current.has(id));
+    const now = Date.now();
+    const missingIds = Array.from(new Set(ids)).filter(
+      (id) =>
+        !bodyResolvedIdsRef.current.has(id) &&
+        !bodyFetchingIdsRef.current.has(id) &&
+        now >= (bodyFailedUntilRef.current.get(id) ?? 0)
+    );
     if (missingIds.length === 0) return;
     missingIds.forEach((id) => bodyFetchingIdsRef.current.add(id));
     void mailApi
       .getMessagesByIds(missingIds)
       .then((fullList) => {
+        // 无论服务端返回的正文是否为空，都将本次请求的 ID 标记为已解析，彻底杜绝空正文死循环
+        missingIds.forEach((id) => bodyResolvedIdsRef.current.add(id));
         if (fullList.length === 0) return;
-        const fullMap = new Map(fullList.map((m) => [m.id, m]));
-        setChatMessages((prev) =>
-          prev.map((m) => {
-            const full = fullMap.get(m.id);
-            return full ? { ...m, ...full } : m;
-          })
+        const fullMap = new Map(
+          fullList
+            .filter((m) => Boolean(m.bodyText || m.bodyHtml))
+            .map((m) => [m.id, m])
         );
-        setMessages((prev) =>
-          prev.map((m) => {
+        if (fullMap.size === 0) return;
+        const patchList = (prev: EmailMessage[]) => {
+          let changed = false;
+          const next = prev.map((m) => {
             const full = fullMap.get(m.id);
-            return full ? { ...m, ...full } : m;
-          })
-        );
+            if (full && (m.bodyText !== full.bodyText || m.bodyHtml !== full.bodyHtml)) {
+              changed = true;
+              return { ...m, ...full };
+            }
+            return m;
+          });
+          return changed ? next : prev;
+        };
+        setChatMessages(patchList);
+        setMessages(patchList);
       })
-      .catch(() => {})
+      .catch(() => {
+        const until = Date.now() + 30_000;
+        missingIds.forEach((id) => bodyFailedUntilRef.current.set(id, until));
+      })
       .finally(() => {
         missingIds.forEach((id) => bodyFetchingIdsRef.current.delete(id));
       });
