@@ -108,11 +108,14 @@ export default function App() {
   const [hasMoreMessages, setHasMoreMessages] = useState<boolean>(false);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState<boolean>(false);
   const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
-  const [chatPageLimit, setChatPageLimit] = useState<number>(CHAT_PAGE_SIZE);
   const [chatHasMore, setChatHasMore] = useState<boolean>(false);
   const [loadingMoreChat, setLoadingMoreChat] = useState<boolean>(false);
   const loadingMoreRef = useRef<boolean>(false);
   const loadingMoreChatRef = useRef<boolean>(false);
+  const chatInboxOffsetRef = useRef<number>(0);
+  const chatSentOffsetRef = useRef<number>(0);
+  const chatInboxHasMoreRef = useRef<boolean>(false);
+  const chatSentHasMoreRef = useRef<boolean>(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [flushingOutbox, setFlushingOutbox] = useState(false);
@@ -370,15 +373,15 @@ export default function App() {
   );
 
   const loadChatMessages = useCallback(
-    async (accId: string | null, limit = CHAT_PAGE_SIZE) => {
+    async (accId: string | null) => {
       chatAbortRef.current?.abort();
       const ctrl = new AbortController();
       chatAbortRef.current = ctrl;
 
-      // 1. 优先展示本地 IndexedDB 缓存（仅取当前懒加载窗口）
+      // 1. 优先展示本地 IndexedDB 缓存首屏（固定每页 CHAT_PAGE_SIZE，不无限放大 limit）
       const [cachedInbox, cachedSent] = await Promise.all([
-        mailApi.listMessagesCached(accId, "inbox", limit),
-        mailApi.listMessagesCached(accId, "sent", limit),
+        mailApi.listMessagesCached(accId, "inbox", CHAT_PAGE_SIZE),
+        mailApi.listMessagesCached(accId, "sent", CHAT_PAGE_SIZE),
       ]);
       if (ctrl.signal.aborted) return;
       if (cachedInbox.length > 0 || cachedSent.length > 0) {
@@ -393,27 +396,32 @@ export default function App() {
         });
       }
 
-      // 2. 先比对服务端文件夹指纹，仅在有更新时才请求当前页（无变化则 0 次 /messages 请求）
+      // 2. 先比对服务端首屏指纹，无变化则 0 次 /messages 请求
       const [inboxPage, sentPage] = await Promise.all([
         mailApi.listMessagesPage(accId, "inbox", {
-          limit,
+          limit: CHAT_PAGE_SIZE,
           offset: 0,
           signal: ctrl.signal,
         }),
         mailApi.listMessagesPage(accId, "sent", {
-          limit,
+          limit: CHAT_PAGE_SIZE,
           offset: 0,
           signal: ctrl.signal,
         }),
       ]);
       if (ctrl.signal.aborted) return;
 
+      chatInboxOffsetRef.current = inboxPage.items.length;
+      chatSentOffsetRef.current = sentPage.items.length;
+      chatInboxHasMoreRef.current = inboxPage.hasMore && inboxPage.items.length > 0;
+      chatSentHasMoreRef.current = sentPage.hasMore && sentPage.items.length > 0;
+      setChatHasMore(chatInboxHasMoreRef.current || chatSentHasMoreRef.current);
+
       const map = new Map<string, EmailMessage>();
       for (const m of [...inboxPage.items, ...sentPage.items]) map.set(m.id, m);
       const sorted = Array.from(map.values()).sort((a, b) =>
         b.dateIso.localeCompare(a.dateIso)
       );
-      setChatHasMore(inboxPage.hasMore || sentPage.hasMore);
       setChatMessages((prev) => {
         const next = mergeWithLoadedBodies(sorted, prev);
         return hasListChanged(prev, next) ? next : prev;
@@ -424,19 +432,79 @@ export default function App() {
 
   const loadMoreChatMessages = useCallback(async () => {
     if (loadingMoreChatRef.current || !chatHasMore) return;
+    const needInbox = chatInboxHasMoreRef.current;
+    const needSent = chatSentHasMoreRef.current;
+    if (!needInbox && !needSent) {
+      setChatHasMore(false);
+      return;
+    }
     loadingMoreChatRef.current = true;
     setLoadingMoreChat(true);
     try {
-      const nextLimit = chatPageLimit + CHAT_PAGE_SIZE;
-      setChatPageLimit(nextLimit);
-      await loadChatMessages(selectedAccountId, nextLimit);
+      const [inboxPage, sentPage] = await Promise.all([
+        needInbox
+          ? mailApi.listMessagesPage(selectedAccountId, "inbox", {
+              limit: CHAT_PAGE_SIZE,
+              offset: chatInboxOffsetRef.current,
+            })
+          : Promise.resolve(null),
+        needSent
+          ? mailApi.listMessagesPage(selectedAccountId, "sent", {
+              limit: CHAT_PAGE_SIZE,
+              offset: chatSentOffsetRef.current,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const incoming: EmailMessage[] = [];
+      if (inboxPage) {
+        if (inboxPage.items.length === 0) {
+          chatInboxHasMoreRef.current = false;
+        } else {
+          chatInboxOffsetRef.current += inboxPage.items.length;
+          chatInboxHasMoreRef.current = inboxPage.hasMore;
+          incoming.push(...inboxPage.items);
+        }
+      }
+      if (sentPage) {
+        if (sentPage.items.length === 0) {
+          chatSentHasMoreRef.current = false;
+        } else {
+          chatSentOffsetRef.current += sentPage.items.length;
+          chatSentHasMoreRef.current = sentPage.hasMore;
+          incoming.push(...sentPage.items);
+        }
+      }
+
+      if (incoming.length === 0) {
+        chatInboxHasMoreRef.current = false;
+        chatSentHasMoreRef.current = false;
+        setChatHasMore(false);
+        return;
+      }
+
+      setChatMessages((prev) => {
+        const map = new Map(prev.map((m) => [m.id, m]));
+        let changed = false;
+        for (const item of incoming) {
+          if (!map.has(item.id)) {
+            changed = true;
+            map.set(item.id, item);
+          }
+        }
+        if (!changed) return prev;
+        return Array.from(map.values()).sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+      });
+
+      const stillHasMore = chatInboxHasMoreRef.current || chatSentHasMoreRef.current;
+      setChatHasMore(stillHasMore);
     } catch {
       // ignore transient error
     } finally {
       loadingMoreChatRef.current = false;
       setLoadingMoreChat(false);
     }
-  }, [chatHasMore, chatPageLimit, loadChatMessages, selectedAccountId]);
+  }, [chatHasMore, selectedAccountId]);
 
   const loadMessages = useCallback(
     async (accId: string | null, role: string, query: string) => {
@@ -464,10 +532,9 @@ export default function App() {
         return;
       }
 
-      // 会话模式只加载会话所需的收件箱+已发送懒加载窗口，避免重复拉取列表视图
+      // 会话模式只加载会话所需的收件箱+已发送懒加载首屏，避免重复拉取列表视图
       if (viewMode === "chat") {
-        setChatPageLimit(CHAT_PAGE_SIZE);
-        await loadChatMessages(accId, CHAT_PAGE_SIZE);
+        await loadChatMessages(accId);
         if (ctrl.signal.aborted) return;
         await refreshCountsAndPins(accId);
         return;
@@ -529,14 +596,16 @@ export default function App() {
         offset,
       });
       setServerTotalCount(pageRes.totalCount);
-      setHasMoreMessages(pageRes.hasMore);
-      if (pageRes.items.length > 0) {
+      if (pageRes.items.length === 0) {
+        setHasMoreMessages(false);
+      } else {
         setMessages((prev) => {
           const seen = new Set(prev.map((m) => m.id));
           const appended = pageRes.items.filter((m) => !seen.has(m.id));
           if (appended.length === 0) return prev;
           return [...prev, ...appended];
         });
+        setHasMoreMessages(pageRes.hasMore);
       }
     } catch {
       // ignore transient pagination error
@@ -1895,7 +1964,10 @@ export default function App() {
             <div
               onScroll={(e) => {
                 const el = e.currentTarget;
-                if (el.scrollHeight - el.scrollTop - el.clientHeight < 220) {
+                if (
+                  el.scrollHeight > el.clientHeight + 20 &&
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 220
+                ) {
                   if (viewMode === "chat") {
                     void loadMoreChatMessages();
                   } else {
