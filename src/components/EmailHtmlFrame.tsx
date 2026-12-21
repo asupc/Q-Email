@@ -213,6 +213,9 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
 </html>`;
   }, [sanitizedBody, effectiveDark, fontSize, compact, shouldRenderFrame]);
 
+  const MAX_IFRAME_HEIGHT = 16000;
+  const resizeAdjustCountRef = useRef<number>(0);
+
   const measureHeight = useCallback(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
@@ -220,19 +223,40 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
       const doc = iframe.contentDocument;
       if (!doc || !doc.body) return;
       const rectHeight = Math.ceil(doc.body.getBoundingClientRect().height);
-      const next = Math.max(rectHeight, doc.body.scrollHeight, 48);
-      setContentHeight((prev) => (Math.abs(prev - next) > 2 ? next : prev));
+      const rawNext = Math.max(rectHeight, doc.body.scrollHeight, 48);
+      const next = Math.min(rawNext, MAX_IFRAME_HEIGHT);
+      setContentHeight((prev) => {
+        if (Math.abs(prev - next) <= 2) return prev;
+        // 防止包含 height:100vh / min-height:100% 的邮件触发 ResizeObserver 无限增高循环
+        if (next > prev) {
+          resizeAdjustCountRef.current += 1;
+          if (resizeAdjustCountRef.current > 12) {
+            return prev;
+          }
+        }
+        return next;
+      });
     } catch {
       // 忽略卸载中的访问异常
     }
   }, []);
 
   useEffect(() => {
+    resizeAdjustCountRef.current = 0;
     const iframe = iframeRef.current;
     if (!iframe) return;
 
     let observer: ResizeObserver | null = null;
+    let rafId: number | null = null;
     const cleanupImgListeners: Array<() => void> = [];
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measureHeight();
+      });
+    };
 
     const bindObservers = () => {
       measureHeight();
@@ -241,14 +265,18 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
         if (!doc || !doc.body) return;
         if (typeof ResizeObserver !== "undefined") {
           observer = new ResizeObserver(() => {
-            measureHeight();
+            if (resizeAdjustCountRef.current > 12) {
+              observer?.disconnect();
+              return;
+            }
+            scheduleMeasure();
           });
           observer.observe(doc.body);
         }
         const imgs = Array.from(doc.querySelectorAll("img"));
         for (const img of imgs) {
           if (!img.complete) {
-            const onDone = () => measureHeight();
+            const onDone = () => scheduleMeasure();
             img.addEventListener("load", onDone, { once: true });
             img.addEventListener("error", onDone, { once: true });
             cleanupImgListeners.push(() => {
@@ -267,6 +295,7 @@ export const EmailHtmlFrame: React.FC<EmailHtmlFrameProps> = ({
     return () => {
       iframe.removeEventListener("load", bindObservers);
       window.clearTimeout(fallbackTimer);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
       cleanupImgListeners.forEach((fn) => fn());
     };

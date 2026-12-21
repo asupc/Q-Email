@@ -129,9 +129,15 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setThreadMessages([]);
       return;
     }
+    let cancelled = false;
     void mailApi.listThreadMessages(message.threadId).then((list) => {
-      setThreadMessages(list.filter((item) => item.id !== message.id));
+      if (!cancelled) {
+        setThreadMessages(list.filter((item) => item.id !== message.id));
+      }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [message?.id, message?.threadId, defaultRemoteImages]);
 
   const suspicious = useMemo(

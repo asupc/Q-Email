@@ -154,6 +154,7 @@ fn spawn_idle_watcher(state: Arc<ServerState>, account_id: String) {
         guard.insert(account_id.clone());
     }
     tokio::spawn(async move {
+        let mut fast_return_backoff_secs: u64 = 5;
         loop {
             let maybe_acc = state.db.get_account(&account_id).ok().flatten();
             let Some(account) = maybe_acc else {
@@ -161,6 +162,7 @@ fn spawn_idle_watcher(state: Arc<ServerState>, account_id: String) {
                 guard.remove(&account_id);
                 break;
             };
+            let started_at = std::time::Instant::now();
             match resolve_valid_secret(&state, &account).await {
                 Ok(secret) => match idle_wait_once(&account, &secret, 240).await {
                     Ok(IdleNotification::NewMail { exists }) => {
@@ -173,8 +175,24 @@ fn spawn_idle_watcher(state: Arc<ServerState>, account_id: String) {
                                 "exists": exists,
                             }),
                         );
+                        // 最小冷却间隔，防止非标准 IMAP 服务器持续立即返回 EXISTS 形成热循环
+                        if started_at.elapsed() < Duration::from_secs(10) {
+                            tokio::time::sleep(Duration::from_secs(fast_return_backoff_secs)).await;
+                            fast_return_backoff_secs = (fast_return_backoff_secs * 2).min(60);
+                        } else {
+                            fast_return_backoff_secs = 5;
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
                     }
-                    Ok(IdleNotification::Timeout) => {}
+                    Ok(IdleNotification::Timeout) => {
+                        if started_at.elapsed() < Duration::from_secs(10) {
+                            tokio::time::sleep(Duration::from_secs(fast_return_backoff_secs)).await;
+                            fast_return_backoff_secs = (fast_return_backoff_secs * 2).min(60);
+                        } else {
+                            fast_return_backoff_secs = 5;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
                     Err(_) => {
                         tokio::time::sleep(Duration::from_secs(15)).await;
                     }

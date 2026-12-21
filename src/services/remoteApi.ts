@@ -266,10 +266,36 @@ type WsHandler = (payload: unknown) => void;
 const wsListeners = new Map<string, Set<WsHandler>>();
 let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: number | null = null;
+let wsReconnectDelayMs = 5000;
+const WS_RECONNECT_MAX_MS = 60000;
+let wsVisibilityBound = false;
+
+function scheduleWsReconnect() {
+  if (!getRemoteSession() || offlineReadOnlyMode || wsListeners.size === 0) return;
+  if (wsReconnectTimer !== null) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    return;
+  }
+  const delay = wsReconnectDelayMs;
+  wsReconnectDelayMs = Math.min(wsReconnectDelayMs * 2, WS_RECONNECT_MAX_MS);
+  wsReconnectTimer = window.setTimeout(() => {
+    wsReconnectTimer = null;
+    ensureWsConnected();
+  }, delay);
+}
 
 function ensureWsConnected() {
   const sess = getRemoteSession();
   if (!sess || offlineReadOnlyMode) return;
+  if (!wsVisibilityBound && typeof document !== "undefined") {
+    wsVisibilityBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && wsListeners.size > 0) {
+        wsReconnectDelayMs = 5000;
+        ensureWsConnected();
+      }
+    });
+  }
   if (
     wsInstance &&
     (wsInstance.readyState === WebSocket.OPEN ||
@@ -282,6 +308,9 @@ function ensureWsConnected() {
     `${wsBase}/api/v1/ws?token=${encodeURIComponent(sess.token)}`
   );
   wsInstance = ws;
+  ws.onopen = () => {
+    wsReconnectDelayMs = 5000;
+  };
   ws.onmessage = (evt) => {
     try {
       const parsed = JSON.parse(String(evt.data)) as {
@@ -298,12 +327,7 @@ function ensureWsConnected() {
   };
   ws.onclose = () => {
     wsInstance = null;
-    if (getRemoteSession() && wsListeners.size > 0 && wsReconnectTimer === null) {
-      wsReconnectTimer = window.setTimeout(() => {
-        wsReconnectTimer = null;
-        ensureWsConnected();
-      }, 5000);
-    }
+    scheduleWsReconnect();
   };
 }
 

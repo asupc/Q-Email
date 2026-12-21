@@ -607,60 +607,104 @@ export default function App() {
     })();
   }, []);
 
-  // 后台定时轮询兜底（适配不支持 IDLE 的服务器）
+  const pollingInFlightRef = useRef<boolean>(false);
+  const latestQueryStateRef = useRef({
+    selectedAccountId,
+    folderRole,
+    searchQuery,
+    loadMessages,
+    accountMap,
+  });
+  latestQueryStateRef.current = {
+    selectedAccountId,
+    folderRole,
+    searchQuery,
+    loadMessages,
+    accountMap,
+  };
+
+  // 后台定时轮询兜底（适配不支持 IDLE 的服务器，带防重入锁）
   useEffect(() => {
     if (pollMinutes <= 0 || accounts.length === 0) return;
     const timer = setInterval(async () => {
-      for (const acc of accounts) {
-        await mailApi.syncAccount(acc.id).catch(() => {});
+      if (pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
+      try {
+        for (const acc of accounts) {
+          await mailApi.syncAccount(acc.id).catch(() => {});
+        }
+        const cur = latestQueryStateRef.current;
+        await cur.loadMessages(cur.selectedAccountId, cur.folderRole, cur.searchQuery);
+      } finally {
+        pollingInFlightRef.current = false;
       }
-      await loadMessages(selectedAccountId, folderRole, searchQuery);
     }, pollMinutes * 60_000);
     return () => clearInterval(timer);
-  }, [pollMinutes, accounts, selectedAccountId, folderRole, searchQuery, loadMessages]);
+  }, [pollMinutes, accounts]);
 
+  // 实时新邮件事件监听：仅注册一次 + disposed 防异步泄漏；远程模式服务端已同步，直接刷新列表避免双倍 IMAP 同步
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void mailApi
       .onNewMailEvent(async ({ accountId }) => {
-        setStatusBanner("检测到新邮件到达，正在自动同步...");
+        const cur = latestQueryStateRef.current;
+        const isRemote = Boolean(getRemoteSession());
+        setStatusBanner(isRemote ? "检测到新邮件到达，正在刷新列表..." : "检测到新邮件到达，正在自动同步...");
         try {
-          const rep = await mailApi.syncAccount(accountId);
-          await loadMessages(selectedAccountId, folderRole, searchQuery);
+          let fetchedCount = 1;
+          if (!isRemote) {
+            const rep = await mailApi.syncAccount(accountId);
+            fetchedCount = rep.fetchedCount;
+          }
+          await cur.loadMessages(cur.selectedAccountId, cur.folderRole, cur.searchQuery);
           setStatusBanner("新邮件已实时同步");
-          const label = accountMap.get(accountId)?.displayName ?? "您的邮箱";
-          if (rep.fetchedCount > 0) notifyNewMail(label, rep.fetchedCount);
+          const label = cur.accountMap.get(accountId)?.displayName ?? "您的邮箱";
+          if (fetchedCount > 0) notifyNewMail(label, fetchedCount);
         } catch {
           setStatusBanner("实时推送同步失败，请稍后手动重试");
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, [selectedAccountId, folderRole, searchQuery, loadMessages, accountMap]);
+  }, [remoteSession, clientOnlyBuild]);
 
+  // 历史同步进度事件监听：仅注册一次 + disposed 防异步泄漏
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void mailApi
       .onSyncProgress(async ({ fetched, total, done }) => {
+        const cur = latestQueryStateRef.current;
         const pct = total > 0 ? Math.min(100, Math.round((fetched / total) * 100)) : 100;
         setStatusBanner(
           done
             ? `收件箱历史同步完成（共 ${fetched} / ${total} 封），正在同步已发送...`
             : `正在分批同步历史邮件：${fetched} / ${total} (${pct}%)`
         );
-        await loadMessages(selectedAccountId, folderRole, searchQuery);
+        await cur.loadMessages(cur.selectedAccountId, cur.folderRole, cur.searchQuery);
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, [selectedAccountId, folderRole, searchQuery, loadMessages]);
+  }, [remoteSession, clientOnlyBuild]);
 
   useEffect(() => {
     if (!clientReady) return;
