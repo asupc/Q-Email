@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EmailHtmlFrame } from "./EmailHtmlFrame";
 import {
   ArrowLeft,
@@ -240,29 +240,74 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   const [vaultSavingKey, setVaultSavingKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const contentWrapperRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef<boolean>(true);
+  const lastPeerRef = useRef<string | null>(null);
+  const lastMsgIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
+
+  const snapToBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distFromBottom <= 60;
+  }, []);
 
   useEffect(() => {
     setSendMode(defaultSendMode);
   }, [defaultSendMode]);
 
-  useEffect(() => {
-    setPlainTextIds(new Set());
-    setSavedNotice(null);
-    setDownloadError(null);
-    setAttachError(null);
-    setCustomSubject("");
-    setAttachments([]);
-    setSendMode(defaultSendMode);
-    setVisibleCount(20);
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [conversation?.peerEmail]);
+  // 切换会话时重置局部状态，并在绘制前瞬间定位到最新消息底部（无滚动动画）
+  useLayoutEffect(() => {
+    const peer = conversation?.peerEmail ?? null;
+    if (peer !== lastPeerRef.current) {
+      lastPeerRef.current = peer;
+      lastMsgIdRef.current = conversation?.lastMessage.id ?? null;
+      stickToBottomRef.current = true;
+      setPlainTextIds(new Set());
+      setSavedNotice(null);
+      setDownloadError(null);
+      setAttachError(null);
+      setCustomSubject("");
+      setAttachments([]);
+      setSendMode(defaultSendMode);
+      setVisibleCount(20);
+      snapToBottom();
+      requestAnimationFrame(snapToBottom);
+    }
+  }, [conversation?.peerEmail, defaultSendMode, snapToBottom]);
 
+  // 同一会话收到新消息或刚发送消息时，若当前贴近底部则瞬间定位到最新一条
+  useLayoutEffect(() => {
+    const latestId = conversation?.lastMessage.id ?? null;
+    if (!latestId || latestId === lastMsgIdRef.current) return;
+    lastMsgIdRef.current = latestId;
+    if (stickToBottomRef.current) {
+      snapToBottom();
+      requestAnimationFrame(snapToBottom);
+    }
+  }, [conversation?.lastMessage.id, snapToBottom]);
+
+  // 监听气泡区高度变化（异步正文补全 / iframe 高度展开），只要用户未主动上滑就始终贴底展示最新消息
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [conversation?.messages.length]);
+    const content = contentWrapperRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        snapToBottom();
+      }
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [conversation?.peerEmail, snapToBottom]);
 
   useEffect(() => {
     const preventWindowDrop = (e: DragEvent) => {
@@ -616,13 +661,21 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
         </div>
       )}
 
-      {/* 聊天气泡流（默认展示最新 20 封，按需加载更早历史） */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
+      {/* 聊天气泡流（默认展示最新 20 封，切换会话瞬间贴底展示最新消息） */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-5 py-5"
+      >
+        <div ref={contentWrapperRef} className="space-y-4">
         {hiddenOlderCount > 0 && (
           <div className="flex items-center justify-center gap-2 pb-1">
             <button
               type="button"
-              onClick={() => setVisibleCount((c) => c + 20)}
+              onClick={() => {
+                stickToBottomRef.current = false;
+                setVisibleCount((c) => c + 20);
+              }}
               className="rounded-full border border-slate-200 bg-white px-3.5 py-1 text-[11px] font-medium text-blue-600 shadow-sm transition hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-400 dark:hover:bg-slate-800"
             >
               加载更早的 {Math.min(20, hiddenOlderCount)} 封（还有 {hiddenOlderCount} 封历史）
@@ -630,7 +683,10 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
             {hiddenOlderCount > 20 && (
               <button
                 type="button"
-                onClick={() => setVisibleCount(conversation.messages.length)}
+                onClick={() => {
+                  stickToBottomRef.current = false;
+                  setVisibleCount(conversation.messages.length);
+                }}
                 className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] text-slate-500 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800"
               >
                 全部展开
@@ -793,7 +849,7 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
             </div>
           );
         })}
-        <div ref={bottomRef} />
+        </div>
       </div>
 
       {/* 底部快速聊天发送栏（支持 Re / 新邮件切换 & 拖拽/上传附件） */}
