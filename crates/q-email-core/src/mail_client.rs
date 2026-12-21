@@ -264,9 +264,12 @@ impl ImapSession {
                 let combined_meta = format!("{} {}", header_line, trailer_line);
 
                 let uid = extract_uid(&combined_meta).unwrap_or(fallback_idx as i64);
+                fallback_idx += 1;
+                if combined_meta.to_ascii_lowercase().contains("\\deleted") {
+                    continue;
+                }
                 let is_read = combined_meta.contains("\\Seen");
                 let is_starred = combined_meta.contains("\\Flagged");
-                fallback_idx += 1;
 
                 bundles.push(parse_raw_mime_with_attachments(
                     account,
@@ -429,8 +432,10 @@ fn parse_literal_len(line: &str) -> Option<usize> {
 }
 
 fn extract_uid(meta: &str) -> Option<i64> {
-    let idx = meta.find("UID ")?;
+    let upper = meta.to_ascii_uppercase();
+    let idx = upper.find("UID ")?;
     meta[idx + 4..]
+        .trim_start()
         .split(|c: char| !c.is_ascii_digit())
         .next()?
         .parse::<i64>()
@@ -815,9 +820,12 @@ pub async fn sync_inbox_headers_only(
             let _ = session.reader.read_until(b'\n', &mut trailer).await?;
             let meta = format!("{} {}", header_line, String::from_utf8_lossy(&trailer));
             let uid = extract_uid(&meta).unwrap_or(fallback_idx as i64);
+            fallback_idx += 1;
+            if meta.to_ascii_lowercase().contains("\\deleted") {
+                continue;
+            }
             let is_read = meta.contains("\\Seen");
             let is_starred = meta.contains("\\Flagged");
-            fallback_idx += 1;
             let mut bundle = parse_raw_mime_with_attachments(account, uid, is_read, is_starred, &raw);
             if bundle.message.body_text.trim().is_empty() {
                 bundle.message.body_text = "[快速同步仅拉取邮件头，点击同步可获取完整正文与附件]".into();
@@ -831,6 +839,7 @@ pub async fn sync_inbox_headers_only(
 }
 
 /// 按文件夹角色（inbox/sent/drafts/trash/junk/自定义文件夹）批量从远端 IMAP 邮箱永久删除邮件
+/// 兼容 Gmail（先移入 Trash 再清除）、阿里/QQ/163/Outlook（UID STORE +FLAGS (\Deleted) + UID EXPUNGE + EXPUNGE + CLOSE）
 pub async fn delete_remote_messages(
     account: &Account,
     secret: &str,
@@ -839,7 +848,8 @@ pub async fn delete_remote_messages(
     let mut by_role: std::collections::BTreeMap<String, Vec<i64>> =
         std::collections::BTreeMap::new();
     for (role, uid) in items {
-        if *uid > 0 {
+        // 过滤本地草稿/本地发送生成的毫秒级伪 UID（超过 32 位 IMAP UID 上限）
+        if *uid > 0 && *uid <= u32::MAX as i64 {
             let entry = by_role.entry(role.clone()).or_default();
             if !entry.contains(uid) {
                 entry.push(*uid);
@@ -853,11 +863,17 @@ pub async fn delete_remote_messages(
     let mut session = ImapSession::connect(&account.imap_host, account.imap_port).await?;
     session.login(account, secret).await?;
 
-    let needs_list = by_role.keys().any(|r| r != "inbox");
+    let is_gmail = account.imap_host.to_ascii_lowercase().contains("gmail");
+    let needs_list = is_gmail || by_role.keys().any(|r| !r.eq_ignore_ascii_case("inbox"));
     let list_lines = if needs_list {
         session.command(r#"LIST "" "*""#).await.unwrap_or_default()
     } else {
         Vec::new()
+    };
+    let gmail_trash = if is_gmail {
+        find_folder_in_list_by_role(&list_lines, "trash")
+    } else {
+        None
     };
 
     let mut deleted_count = 0usize;
@@ -867,7 +883,6 @@ pub async fn delete_remote_messages(
         } else if let Some(found) = find_folder_in_list_by_role(&list_lines, &role) {
             Some(found)
         } else {
-            // 兜底：若 role 本身就是自定义远端文件夹名
             list_lines
                 .iter()
                 .filter_map(|l| extract_list_mailbox_name(l))
@@ -886,12 +901,29 @@ pub async fn delete_remote_messages(
                 .map(|u| u.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            let cmd = format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", uid_set);
+
+            // Gmail 在 INBOX/Sent 直接 +FLAGS (\Deleted) 仅归档，需先移入 Trash
+            if is_gmail && !role.eq_ignore_ascii_case("trash") {
+                if let Some(ref trash_name) = gmail_trash {
+                    let move_cmd = format!("UID MOVE {} {}", uid_set, quote_imap(trash_name));
+                    if session.command(&move_cmd).await.is_ok() {
+                        deleted_count += chunk.len();
+                        continue;
+                    }
+                    let copy_cmd = format!("UID COPY {} {}", uid_set, quote_imap(trash_name));
+                    let _ = session.command(&copy_cmd).await;
+                }
+            }
+
+            let cmd = format!("UID STORE {} +FLAGS (\\Deleted)", uid_set);
             if session.command(&cmd).await.is_ok() {
                 deleted_count += chunk.len();
             }
+            // 同时尝试 RFC 4315 UID EXPUNGE
+            let _ = session.command(&format!("UID EXPUNGE {}", uid_set)).await;
         }
         let _ = session.command("EXPUNGE").await;
+        let _ = session.command("CLOSE").await;
     }
 
     session.logout().await;

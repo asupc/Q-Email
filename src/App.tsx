@@ -100,6 +100,9 @@ export default function App() {
   });
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [checkedPeerEmails, setCheckedPeerEmails] = useState<Set<string>>(new Set());
+  const lastCheckedIndexRef = useRef<number | null>(null);
+  const lastCheckedConvIndexRef = useRef<number | null>(null);
   const [listRenderLimit, setListRenderLimit] = useState<number>(60);
   const [searchQuery, setSearchQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -880,30 +883,85 @@ export default function App() {
     }
   };
 
-  const toggleCheck = (id: string) => {
+  // 切换账号、文件夹、筛选或视图时清空多选状态，避免误操作隐藏项
+  useEffect(() => {
+    setCheckedIds(new Set());
+    setCheckedPeerEmails(new Set());
+    lastCheckedIndexRef.current = null;
+    lastCheckedConvIndexRef.current = null;
+  }, [selectedAccountId, folderRole, filterMode, viewMode]);
+
+  const toggleCheck = (id: string, index?: number, shiftKey?: boolean) => {
     setCheckedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (shiftKey && index !== undefined && lastCheckedIndexRef.current !== null) {
+        const start = Math.min(lastCheckedIndexRef.current, index);
+        const end = Math.max(lastCheckedIndexRef.current, index);
+        const shouldSelect = !prev.has(id);
+        for (let i = start; i <= end; i++) {
+          const target = visibleMessages[i];
+          if (!target) continue;
+          if (shouldSelect) next.add(target.id);
+          else next.delete(target.id);
+        }
+      } else {
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+    if (index !== undefined) {
+      lastCheckedIndexRef.current = index;
+    }
+  };
+
+  const allVisibleChecked =
+    visibleMessages.length > 0 && visibleMessages.every((m) => checkedIds.has(m.id));
+  const someVisibleChecked =
+    !allVisibleChecked && visibleMessages.some((m) => checkedIds.has(m.id));
+
+  const handleToggleSelectAllMessages = () => {
+    if (allVisibleChecked) {
+      setCheckedIds(new Set());
+      lastCheckedIndexRef.current = null;
+    } else {
+      setCheckedIds(new Set(visibleMessages.map((m) => m.id)));
+    }
+  };
+
+  const handleInvertMessageSelection = () => {
+    setCheckedIds((prev) => {
+      const next = new Set<string>();
+      for (const m of visibleMessages) {
+        if (!prev.has(m.id)) next.add(m.id);
+      }
       return next;
     });
   };
 
-  const handleBatchRead = async () => {
+  const handleBatchSetRead = async (isRead: boolean) => {
     const ids = Array.from(checkedIds);
     if (ids.length === 0) return;
-    await mailApi.batchSetRead(ids, true);
+    await mailApi.batchSetRead(ids, isRead);
+    const idSet = new Set(ids);
     setMessages((prev) =>
-      prev.map((m) => (checkedIds.has(m.id) ? { ...m, isRead: true } : m))
+      prev.map((m) => (idSet.has(m.id) ? { ...m, isRead } : m))
+    );
+    setChatMessages((prev) =>
+      prev.map((m) => (idSet.has(m.id) ? { ...m, isRead } : m))
     );
     setCheckedIds(new Set());
+    lastCheckedIndexRef.current = null;
     await refreshCountsAndPins(selectedAccountId);
-    setStatusBanner(`已批量标记 ${ids.length} 封邮件为已读`);
+    setStatusBanner(`已批量标记 ${ids.length} 封邮件为${isRead ? "已读" : "未读"}`);
   };
 
   const handleBatchDelete = async () => {
     const ids = Array.from(checkedIds);
     if (ids.length === 0) return;
+    if (!window.confirm(`确定彻底删除已选中的 ${ids.length} 封邮件吗？（将同步删除服务器与邮箱账号数据，且不可恢复）`)) {
+      return;
+    }
     try {
       await mailApi.batchDeleteMessages(ids);
       const idSet = new Set(ids);
@@ -915,11 +973,101 @@ export default function App() {
         return next;
       });
       setCheckedIds(new Set());
+      lastCheckedIndexRef.current = null;
       if (selectedMessageId && idSet.has(selectedMessageId)) {
         setSelectedMessageId(null);
       }
       await refreshCountsAndPins(selectedAccountId);
       setStatusBanner(`已批量删除 ${ids.length} 封邮件（已同步删除服务器与邮箱数据）`);
+    } catch (err) {
+      setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const toggleCheckConversation = (peerEmail: string, index?: number, shiftKey?: boolean) => {
+    setCheckedPeerEmails((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && index !== undefined && lastCheckedConvIndexRef.current !== null) {
+        const start = Math.min(lastCheckedConvIndexRef.current, index);
+        const end = Math.max(lastCheckedConvIndexRef.current, index);
+        const shouldSelect = !prev.has(peerEmail);
+        for (let i = start; i <= end; i++) {
+          const target = contactConversations[i];
+          if (!target) continue;
+          if (shouldSelect) next.add(target.peerEmail);
+          else next.delete(target.peerEmail);
+        }
+      } else {
+        if (next.has(peerEmail)) next.delete(peerEmail);
+        else next.add(peerEmail);
+      }
+      return next;
+    });
+    if (index !== undefined) {
+      lastCheckedConvIndexRef.current = index;
+    }
+  };
+
+  const allConvsChecked =
+    contactConversations.length > 0 &&
+    contactConversations.every((c) => checkedPeerEmails.has(c.peerEmail));
+  const someConvsChecked =
+    !allConvsChecked && contactConversations.some((c) => checkedPeerEmails.has(c.peerEmail));
+
+  const handleToggleSelectAllConversations = () => {
+    if (allConvsChecked) {
+      setCheckedPeerEmails(new Set());
+      lastCheckedConvIndexRef.current = null;
+    } else {
+      setCheckedPeerEmails(new Set(contactConversations.map((c) => c.peerEmail)));
+    }
+  };
+
+  const handleBatchConversationsSetRead = async (isRead: boolean) => {
+    const selectedConvs = contactConversations.filter((c) => checkedPeerEmails.has(c.peerEmail));
+    const ids = Array.from(new Set(selectedConvs.flatMap((c) => c.messages.map((m) => m.id))));
+    if (ids.length === 0) return;
+    await mailApi.batchSetRead(ids, isRead);
+    const idSet = new Set(ids);
+    setMessages((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, isRead } : m)));
+    setChatMessages((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, isRead } : m)));
+    setCheckedPeerEmails(new Set());
+    lastCheckedConvIndexRef.current = null;
+    await refreshCountsAndPins(selectedAccountId);
+    setStatusBanner(`已将 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）标为${isRead ? "已读" : "未读"}`);
+  };
+
+  const handleBatchConversationsDelete = async () => {
+    const selectedConvs = contactConversations.filter((c) => checkedPeerEmails.has(c.peerEmail));
+    const ids = Array.from(new Set(selectedConvs.flatMap((c) => c.messages.map((m) => m.id))));
+    if (ids.length === 0) return;
+    if (
+      !window.confirm(
+        `确定彻底删除已选中的 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）吗？（将同步删除服务器与邮箱账号数据，且不可恢复）`
+      )
+    ) {
+      return;
+    }
+    try {
+      await mailApi.batchDeleteMessages(ids);
+      const idSet = new Set(ids);
+      setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setChatMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+      setPinnedIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      if (selectedPeerEmail && checkedPeerEmails.has(selectedPeerEmail)) {
+        setSelectedPeerEmail(null);
+      }
+      if (selectedMessageId && idSet.has(selectedMessageId)) {
+        setSelectedMessageId(null);
+      }
+      setCheckedPeerEmails(new Set());
+      lastCheckedConvIndexRef.current = null;
+      await refreshCountsAndPins(selectedAccountId);
+      setStatusBanner(`已批量删除 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件，已同步删除服务器与邮箱数据）`);
     } catch (err) {
       setStatusBanner(`删除失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1468,29 +1616,59 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 第二行：状态筛选与一键全部已读 */}
+              {/* 第二行：全选、状态筛选与一键全部已读 */}
               <div className="flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      ["all", "全部"],
-                      ["unread", "未读"],
-                      ["attachments", "附件"],
-                    ] as const
-                  ).map(([mode, text]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setFilterMode(mode)}
-                      className={`whitespace-nowrap rounded px-2 py-0.5 font-medium transition ${
-                        filterMode === mode
-                          ? "bg-blue-600 text-white"
-                          : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-                      }`}
-                    >
-                      {text}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-1.5">
+                  <label
+                    className="inline-flex cursor-pointer select-none items-center gap-1 rounded px-1 py-0.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title={viewMode === "chat" ? "全选/取消全选当前会话" : "全选/取消全选当前列表邮件（支持 Shift 连选）"}
+                  >
+                    <input
+                      type="checkbox"
+                      ref={(el) => {
+                        if (el) {
+                          el.indeterminate =
+                            viewMode === "chat" ? someConvsChecked : someVisibleChecked;
+                        }
+                      }}
+                      checked={viewMode === "chat" ? allConvsChecked : allVisibleChecked}
+                      disabled={
+                        viewMode === "chat"
+                          ? contactConversations.length === 0
+                          : visibleMessages.length === 0
+                      }
+                      onChange={
+                        viewMode === "chat"
+                          ? handleToggleSelectAllConversations
+                          : handleToggleSelectAllMessages
+                      }
+                      className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+                    />
+                    <span className="whitespace-nowrap font-medium">全选</span>
+                  </label>
+                  <span className="h-3 w-px bg-slate-200 dark:bg-slate-700" />
+                  <div className="flex items-center gap-0.5">
+                    {(
+                      [
+                        ["all", "全部"],
+                        ["unread", "未读"],
+                        ["attachments", "附件"],
+                      ] as const
+                    ).map(([mode, text]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setFilterMode(mode)}
+                        className={`whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
+                          filterMode === mode
+                            ? "bg-blue-600 text-white"
+                            : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        {text}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1503,20 +1681,91 @@ export default function App() {
                 </button>
               </div>
 
-              {checkedIds.size > 0 && (
-                <div className="flex items-center justify-between rounded bg-blue-50 px-2 py-1 text-[11px] text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
-                  <span>已选 {checkedIds.size} 封</span>
+              {viewMode === "list" && checkedIds.size > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold">
+                      已选 {checkedIds.size}/{visibleMessages.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleInvertMessageSelection}
+                      className="text-blue-700 hover:underline dark:text-blue-300"
+                    >
+                      反选
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckedIds(new Set());
+                        lastCheckedIndexRef.current = null;
+                      }}
+                      className="text-slate-500 hover:underline dark:text-slate-400"
+                    >
+                      取消
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void handleBatchRead()}
+                      onClick={() => void handleBatchSetRead(true)}
                       className="font-semibold hover:underline"
                     >
                       已读
                     </button>
                     <button
                       type="button"
+                      onClick={() => void handleBatchSetRead(false)}
+                      className="font-semibold hover:underline"
+                    >
+                      未读
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleBatchDelete()}
+                      className="font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {viewMode === "chat" && checkedPeerEmails.size > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold">
+                      已选 {checkedPeerEmails.size}/{contactConversations.length} 会话
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckedPeerEmails(new Set());
+                        lastCheckedConvIndexRef.current = null;
+                      }}
+                      className="text-slate-500 hover:underline dark:text-slate-400"
+                    >
+                      取消
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchConversationsSetRead(true)}
+                      className="font-semibold hover:underline"
+                    >
+                      已读
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchConversationsSetRead(false)}
+                      className="font-semibold hover:underline"
+                    >
+                      未读
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBatchConversationsDelete()}
                       className="font-semibold text-rose-600 hover:underline dark:text-rose-400"
                     >
                       删除
@@ -1556,17 +1805,31 @@ export default function App() {
                     )}
                   </div>
                 ) : (
-                  contactConversations.map((conv) => {
+                  contactConversations.map((conv, convIdx) => {
                     const active = activeConversation?.peerEmail === conv.peerEmail;
+                    const checked = checkedPeerEmails.has(conv.peerEmail);
                     return (
                       <div
                         key={conv.peerEmail}
-                        className={`group relative flex w-full items-center gap-2.5 px-3.5 py-3 transition ${
-                          active
-                            ? "bg-blue-50/90 dark:bg-blue-950/40"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        className={`group relative flex w-full items-center gap-2 px-3 py-3 transition ${
+                          checked
+                            ? "bg-blue-50/70 dark:bg-blue-950/30"
+                            : active
+                              ? "bg-blue-50/90 dark:bg-blue-950/40"
+                              : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         }`}
                       >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCheckConversation(conv.peerEmail, convIdx, e.shiftKey);
+                          }}
+                          title="勾选会话（按住 Shift 可连续多选）"
+                          className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-slate-300 text-blue-600"
+                        />
                         <button
                           type="button"
                           onClick={() => void handleSelectConversation(conv)}
@@ -1647,17 +1910,20 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                visibleMessages.slice(0, listRenderLimit).map((msg) => {
+                visibleMessages.slice(0, listRenderLimit).map((msg, msgIdx) => {
                   const active = msg.id === selectedMessageId;
+                  const checked = checkedIds.has(msg.id);
                   const acc = accountMap.get(msg.accountId);
                   const pinned = pinnedIds.has(msg.id);
                   return (
                     <div
                       key={msg.id}
                       className={`group relative flex items-start gap-2.5 px-3.5 py-3 transition ${
-                        active
-                          ? "bg-blue-50/90 dark:bg-blue-950/40"
-                          : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        checked
+                          ? "bg-blue-50/70 dark:bg-blue-950/30"
+                          : active
+                            ? "bg-blue-50/90 dark:bg-blue-950/40"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       }`}
                     >
                       {acc && (
@@ -1668,9 +1934,14 @@ export default function App() {
                       )}
                       <input
                         type="checkbox"
-                        checked={checkedIds.has(msg.id)}
-                        onChange={() => toggleCheck(msg.id)}
-                        className="mt-1 rounded border-slate-300 text-blue-600"
+                        checked={checked}
+                        onChange={() => {}}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleCheck(msg.id, msgIdx, e.shiftKey);
+                        }}
+                        title="勾选邮件（按住 Shift 可连续多选）"
+                        className="mt-1 h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-blue-600"
                       />
                       <button
                         type="button"

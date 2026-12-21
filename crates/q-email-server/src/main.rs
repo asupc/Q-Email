@@ -1019,12 +1019,23 @@ async fn sync_remote_delete_by_account(
                     delete_remote_messages(&acc, &secret, &items),
                 )
                 .await;
-                if let Err(_) | Ok(Err(_)) = res {
-                    tracing::warn!(
-                        account = %acc.email,
-                        count = items.len(),
-                        "IMAP remote delete timed out or failed; server DB record already removed"
-                    );
+                match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        tracing::warn!(
+                            account = %acc.email,
+                            count = items.len(),
+                            error = %e,
+                            "IMAP remote delete failed; server DB record and tombstone recorded"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            account = %acc.email,
+                            count = items.len(),
+                            "IMAP remote delete timed out; server DB record and tombstone recorded"
+                        );
+                    }
                 }
             }
         }

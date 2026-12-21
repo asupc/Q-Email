@@ -144,6 +144,17 @@ impl MailDatabase {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS deleted_tombstones (
+                account_id TEXT NOT NULL,
+                folder_role TEXT NOT NULL,
+                uid INTEGER NOT NULL,
+                message_id_header TEXT NOT NULL DEFAULT '',
+                deleted_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, folder_role, uid)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deleted_tombstones_msgid
+                ON deleted_tombstones(account_id, message_id_header);
+
             CREATE TABLE IF NOT EXISTS saved_attachments (
                 id TEXT PRIMARY KEY,
                 filename TEXT NOT NULL,
@@ -372,6 +383,17 @@ impl MailDatabase {
 
     pub fn upsert_message(&self, msg: &EmailMessage) -> Result<String> {
         let conn = self.conn.lock().expect("db mutex poisoned");
+        let msg_id_hdr = msg.message_id_header.as_deref().unwrap_or("").trim();
+        let tombstoned: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM deleted_tombstones WHERE account_id = ?1 AND ((folder_role = ?2 AND uid = ?3) OR (?4 != '' AND message_id_header = ?4))",
+                params![msg.account_id, msg.folder_role, msg.uid, msg_id_hdr],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if tombstoned > 0 {
+            return Ok(msg.id.clone());
+        }
         let attachments_json =
             serde_json::to_string(&msg.attachments).unwrap_or_else(|_| "[]".to_string());
 
@@ -763,9 +785,20 @@ impl MailDatabase {
         Ok(updated)
     }
 
-    /// 永久删除单封邮件（同步清理正文、FTS 索引与附件二进制）
+    /// 永久删除单封邮件（同步记录墓碑防止同步回流，并清理正文、FTS 索引与附件二进制）
     pub fn delete_message_permanently(&self, message_id: &str) -> Result<bool> {
         let conn = self.conn.lock().expect("db mutex poisoned");
+        let now = Utc::now().to_rfc3339();
+        if let Ok((acc_id, role, uid, msg_hdr)) = conn.query_row(
+            "SELECT account_id, folder_role, uid, COALESCE(message_id_header, '') FROM messages WHERE id = ?1",
+            params![message_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)),
+        ) {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO deleted_tombstones (account_id, folder_role, uid, message_id_header, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![acc_id, role, uid, msg_hdr.trim(), now],
+            );
+        }
         let _ = conn.execute(
             "DELETE FROM messages_fts WHERE message_pk = ?1",
             params![message_id],
@@ -778,11 +811,22 @@ impl MailDatabase {
         Ok(affected > 0)
     }
 
-    /// 批量永久删除邮件（同步清理正文、FTS 索引与附件二进制）
+    /// 批量永久删除邮件（同步记录墓碑防止同步回流，并清理正文、FTS 索引与附件二进制）
     pub fn batch_delete_messages_permanently(&self, message_ids: &[String]) -> Result<usize> {
         let conn = self.conn.lock().expect("db mutex poisoned");
+        let now = Utc::now().to_rfc3339();
         let mut deleted = 0;
         for id in message_ids {
+            if let Ok((acc_id, role, uid, msg_hdr)) = conn.query_row(
+                "SELECT account_id, folder_role, uid, COALESCE(message_id_header, '') FROM messages WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)),
+            ) {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO deleted_tombstones (account_id, folder_role, uid, message_id_header, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![acc_id, role, uid, msg_hdr.trim(), now],
+                );
+            }
             let _ = conn.execute("DELETE FROM messages_fts WHERE message_pk = ?1", params![id]);
             let _ = conn.execute(
                 "DELETE FROM attachment_blobs WHERE message_id = ?1",
@@ -1763,12 +1807,20 @@ mod tests {
         let search_m1 = db.search_messages("UniqueDeleteTarget", 10).unwrap();
         assert!(!search_m1.iter().any(|m| m.id == "m1"));
 
+        // Re-syncing the same (account_id, folder_role, uid) must be blocked by deleted_tombstones
+        db.upsert_message(&make_msg("m1-resync", 101, "inbox")).unwrap();
+        assert!(db.get_message("m1-resync").unwrap().is_none());
+
         let batch_n = db
             .batch_delete_messages_permanently(&["m2".into(), "m3".into()])
             .unwrap();
         assert_eq!(batch_n, 2);
         assert!(db.get_message("m2").unwrap().is_none());
         assert!(db.get_message("m3").unwrap().is_none());
+
+        // Batch-deleted UIDs must also remain blocked from resurrection
+        db.upsert_message(&make_msg("m2-resync", 102, "sent")).unwrap();
+        assert!(db.get_message("m2-resync").unwrap().is_none());
     }
 
     #[test]
