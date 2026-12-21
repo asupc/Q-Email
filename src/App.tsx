@@ -41,6 +41,7 @@ import { AddAccountModal } from "./components/AddAccountModal";
 import {
   ChatConversationPane,
   buildContactConversations,
+  formatSmartDate,
   isOutgoingMessage,
   type ContactConversation,
 } from "./components/ChatConversationPane";
@@ -2292,10 +2293,7 @@ export default function App() {
                                 <span className="truncate">{conv.displayName}</span>
                               </span>
                               <span className="shrink-0 font-mono text-[10.5px] text-slate-400">
-                                {new Date(conv.lastMessage.dateIso).toLocaleDateString("zh-CN", {
-                                  month: "numeric",
-                                  day: "numeric",
-                                })}
+                                {formatSmartDate(conv.lastMessage.dateIso)}
                               </span>
                             </div>
                             <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -2433,10 +2431,7 @@ export default function App() {
                             {msg.fromName}
                           </span>
                           <span className="shrink-0 font-mono text-[11px] text-slate-400">
-                            {new Date(msg.dateIso).toLocaleDateString("zh-CN", {
-                              month: "numeric",
-                              day: "numeric",
-                            })}
+                            {formatSmartDate(msg.dateIso)}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5">

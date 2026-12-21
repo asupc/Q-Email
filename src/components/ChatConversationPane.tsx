@@ -165,26 +165,41 @@ export function buildContactConversations(
   });
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** 列表日期格式化：当天 HH:MM，当年 MM-DD，跨年 YYYY-MM-DD */
+export function formatSmartDate(dateIso: string): string {
+  const d = new Date(dateIso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return sameYear ? md : `${d.getFullYear()}-${md}`;
+}
+
+/** 会话气泡时间格式化：当天 HH:MM，当年 MM-DD HH:MM，跨年 YYYY-MM-DD HH:MM */
 function formatChatTime(dateIso: string): string {
   const d = new Date(dateIso);
   if (Number.isNaN(d.getTime())) return "";
   const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
   const sameDay =
-    d.getFullYear() === now.getFullYear() &&
+    sameYear &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-  return d.toLocaleString("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (sameDay) return hm;
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return sameYear ? `${md} ${hm}` : `${d.getFullYear()}-${md} ${hm}`;
 }
 
 function normalizeReplySubject(subject: string): string {
