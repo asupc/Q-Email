@@ -185,6 +185,29 @@ export default function App() {
     options: ConfirmDialogOptions;
     onConfirm: (inputValue?: string) => Promise<void> | void;
   } | null>(null);
+  const [convContextMenu, setConvContextMenu] = useState<{
+    x: number;
+    y: number;
+    conv: ContactConversation;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!convContextMenu) return;
+    const close = () => setConvContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [convContextMenu]);
   const draggingRef = useRef(false);
   const [pollMinutes, setPollMinutes] = useState<number>(5);
   const [locked, setLocked] = useState<boolean>(false);
@@ -2241,6 +2264,18 @@ export default function App() {
                     return (
                       <div
                         key={conv.peerEmail}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          const menuW = 180;
+                          const menuH = 136;
+                          const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+                          const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+                          setConvContextMenu({
+                            x: Math.max(8, x),
+                            y: Math.max(8, y),
+                            conv,
+                          });
+                        }}
                         className={`group relative flex w-full items-center gap-2 px-3 py-3 transition ${
                           checked
                             ? "bg-blue-50/70 dark:bg-blue-950/30"
@@ -2307,58 +2342,6 @@ export default function App() {
                             </div>
                           </div>
                         </button>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleTogglePinConversation(conv.peerEmail);
-                            }}
-                            title={conv.isPinned ? "取消置顶会话" : "置顶会话"}
-                            className={`rounded p-1 transition ${
-                              conv.isPinned
-                                ? "text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-950/60"
-                                : "text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800"
-                            }`}
-                          >
-                            <Pin className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConfirmDialog({
-                                options: {
-                                  title: "修改会话标题",
-                                  description: `留空并保存可恢复默认名称「${conv.defaultName}」`,
-                                  confirmText: "保存",
-                                  inputMode: {
-                                    defaultValue: conv.customTitle ?? conv.displayName,
-                                    placeholder: conv.defaultName,
-                                    allowEmpty: true,
-                                  },
-                                },
-                                onConfirm: (val) =>
-                                  handleRenameConversation(conv.peerEmail, val ?? ""),
-                              });
-                            }}
-                            title="修改会话标题"
-                            className="rounded p-1 text-slate-400 transition hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 dark:hover:text-blue-400"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteConversation(conv);
-                            }}
-                            title="删除整个会话（同步删除服务器与邮箱账号数据）"
-                            className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
                       </div>
                     );
                   })
@@ -2764,6 +2747,65 @@ export default function App() {
           }}
           onPollIntervalChanged={setPollMinutes}
         />
+      )}
+
+      {convContextMenu && (
+        <div
+          style={{ left: `${convContextMenu.x}px`, top: `${convContextMenu.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-[80] w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = convContextMenu.conv;
+              setConvContextMenu(null);
+              void handleTogglePinConversation(target.peerEmail);
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-blue-300"
+          >
+            <Pin className={`h-3.5 w-3.5 shrink-0 ${convContextMenu.conv.isPinned ? "text-blue-600 dark:text-blue-400" : "text-slate-400"}`} />
+            <span>{convContextMenu.conv.isPinned ? "取消置顶会话" : "置顶会话"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = convContextMenu.conv;
+              setConvContextMenu(null);
+              setConfirmDialog({
+                options: {
+                  title: "修改会话标题",
+                  description: `留空并保存可恢复默认名称「${target.defaultName}」`,
+                  confirmText: "保存",
+                  inputMode: {
+                    defaultValue: target.customTitle ?? target.displayName,
+                    placeholder: target.defaultName,
+                    allowEmpty: true,
+                  },
+                },
+                onConfirm: (val) => handleRenameConversation(target.peerEmail, val ?? ""),
+              });
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-blue-300"
+          >
+            <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <span>修改会话标题</span>
+          </button>
+          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+          <button
+            type="button"
+            onClick={() => {
+              const target = convContextMenu.conv;
+              setConvContextMenu(null);
+              void handleDeleteConversation(target);
+            }}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <span>删除整个会话</span>
+          </button>
+        </div>
       )}
 
       <GlobalActivityBar />
