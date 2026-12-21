@@ -478,22 +478,35 @@ export async function cachePatchMessage(
   }
 }
 
-export async function cacheRemoveMessage(
+export async function cacheRemoveMessages(
   serverUrl: string,
-  messageId: string
+  messageIds: string[]
 ): Promise<void> {
-  if (!serverUrl) return;
+  if (!serverUrl || messageIds.length === 0) return;
+  const norm = normalizeServer(serverUrl);
+  const mem = memMessagesByServer.get(norm);
+  if (mem) {
+    for (const id of messageIds) mem.delete(id);
+  }
   const db = await openCacheDb();
   if (!db) return;
   try {
-    const mem = memMessagesByServer.get(normalizeServer(serverUrl));
-    if (mem) mem.delete(messageId);
     const tx = db.transaction(STORE_MESSAGES, "readwrite");
-    tx.objectStore(STORE_MESSAGES).delete(makeMsgId(serverUrl, messageId));
+    const store = tx.objectStore(STORE_MESSAGES);
+    for (const id of messageIds) {
+      store.delete(makeMsgId(norm, id));
+    }
     await txDone(tx);
   } catch {
     // non-fatal
   }
+}
+
+export async function cacheRemoveMessage(
+  serverUrl: string,
+  messageId: string
+): Promise<void> {
+  return cacheRemoveMessages(serverUrl, [messageId]);
 }
 
 export async function cachePutAttachment(

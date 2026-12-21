@@ -1099,7 +1099,10 @@ async fn api_delete_message(
                 .entry(msg.account_id)
                 .or_default()
                 .push((msg.folder_role, msg.uid));
-            sync_remote_delete_by_account(&state, grouped).await;
+            let bg_state = state.clone();
+            tokio::spawn(async move {
+                sync_remote_delete_by_account(&bg_state, grouped).await;
+            });
         }
     }
     Ok(Json(true))
@@ -1132,7 +1135,10 @@ async fn api_batch_delete(
         .batch_delete_messages_permanently(&p.message_ids)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if !grouped.is_empty() {
-        sync_remote_delete_by_account(&state, grouped).await;
+        let bg_state = state.clone();
+        tokio::spawn(async move {
+            sync_remote_delete_by_account(&bg_state, grouped).await;
+        });
     }
     Ok(Json(deleted))
 }

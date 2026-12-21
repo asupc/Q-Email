@@ -1144,6 +1144,7 @@ export default function App() {
     if (!window.confirm(`确定彻底删除已选中的 ${ids.length} 封邮件吗？（将同步删除服务器与邮箱账号数据，且不可恢复）`)) {
       return;
     }
+    setStatusBanner(`正在删除 ${ids.length} 封邮件...`);
     try {
       await mailApi.batchDeleteMessages(ids);
       const idSet = new Set(ids);
@@ -1230,6 +1231,7 @@ export default function App() {
     ) {
       return;
     }
+    setStatusBanner(`正在删除 ${selectedConvs.length} 个会话（共 ${ids.length} 封邮件）...`);
     try {
       await mailApi.batchDeleteMessages(ids);
       const idSet = new Set(ids);

@@ -29,6 +29,7 @@ import {
   cachePutAttachment,
   cachePutKv,
   cacheRemoveMessage,
+  cacheRemoveMessages,
   cacheSearchMessages,
   isOfflineCacheEnabled,
 } from "./offlineCache";
@@ -831,10 +832,10 @@ export const remoteMailApi = {
     await apiFetch<boolean>(
       `/messages/${encodeURIComponent(messageId)}`,
       { method: "DELETE" },
-      { isWrite: true }
+      { isWrite: true, timeoutMs: 60000 }
     );
     const server = getActiveCacheServerUrl();
-    if (server) void cacheRemoveMessage(server, messageId);
+    if (server) await cacheRemoveMessage(server, messageId);
   },
   batchDeleteMessages: async (messageIds: string[]) => {
     const n = await apiFetch<number>(
@@ -843,11 +844,11 @@ export const remoteMailApi = {
         method: "POST",
         body: JSON.stringify({ messageIds }),
       },
-      { isWrite: true }
+      { isWrite: true, timeoutMs: 60000 }
     );
     const server = getActiveCacheServerUrl();
     if (server) {
-      messageIds.forEach((id) => void cacheRemoveMessage(server, id));
+      await cacheRemoveMessages(server, messageIds);
     }
     return n;
   },
