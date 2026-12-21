@@ -13,10 +13,17 @@ import {
   Send,
   Star,
   Trash2,
+  Upload,
+  X,
 } from "lucide-react";
 import { getRemoteSession, isRemoteModeActive, serverVaultApi } from "../services/remoteApi";
 import { mailApi } from "../services/tauriBridge";
-import type { Account, EmailMessage, SendMailRequest } from "../types/mail";
+import type {
+  Account,
+  EmailMessage,
+  OutgoingAttachment,
+  SendMailRequest,
+} from "../types/mail";
 
 export interface ContactConversation {
   peerEmail: string;
@@ -168,6 +175,19 @@ function normalizeReplySubject(subject: string): string {
   return `Re: ${trimmed}`;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 interface ChatConversationPaneProps {
   conversation: ContactConversation | null;
   accountMap: Map<string, Account>;
@@ -181,6 +201,7 @@ interface ChatConversationPaneProps {
   onOpenVault?: () => void;
   onOpenServerLogin?: () => void;
   defaultPlainMode?: boolean;
+  defaultSendMode?: "re" | "new";
   defaultRemoteImages?: boolean;
   darkMode?: boolean;
   fontSize?: "sm" | "md" | "lg";
@@ -199,11 +220,17 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   onOpenVault,
   onOpenServerLogin,
   defaultPlainMode = false,
+  defaultSendMode = "re",
   defaultRemoteImages = true,
   darkMode = false,
   fontSize = "md",
 }) => {
   const [replyText, setReplyText] = useState("");
+  const [sendMode, setSendMode] = useState<"re" | "new">(defaultSendMode);
+  const [customSubject, setCustomSubject] = useState("");
+  const [attachments, setAttachments] = useState<OutgoingAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [plainTextIds, setPlainTextIds] = useState<Set<string>>(new Set());
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
@@ -211,13 +238,39 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragCounterRef = useRef(0);
+
+  useEffect(() => {
+    setSendMode(defaultSendMode);
+  }, [defaultSendMode]);
 
   useEffect(() => {
     setPlainTextIds(new Set());
     setSavedNotice(null);
     setDownloadError(null);
+    setAttachError(null);
+    setCustomSubject("");
+    setAttachments([]);
+    setSendMode(defaultSendMode);
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [conversation?.peerEmail, conversation?.messages.length]);
+  }, [conversation?.peerEmail]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [conversation?.messages.length]);
+
+  useEffect(() => {
+    const preventWindowDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("dragover", preventWindowDrop);
+    window.addEventListener("drop", preventWindowDrop);
+    return () => {
+      window.removeEventListener("dragover", preventWindowDrop);
+      window.removeEventListener("drop", preventWindowDrop);
+    };
+  }, []);
 
   const replySubject = useMemo(() => {
     if (!conversation) return "";
@@ -304,33 +357,144 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
     }
   };
 
+  const appendDomFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setAttachError(null);
+    const loaded: OutgoingAttachment[] = [];
+    for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) {
+        setAttachError(`附件「${f.name}」超过 25 MB 上限`);
+        continue;
+      }
+      try {
+        const b64 = await fileToBase64(f);
+        loaded.push({
+          filename: f.name || `attachment-${Date.now()}`,
+          contentType: f.type || "application/octet-stream",
+          dataBase64: b64,
+        });
+      } catch {
+        setAttachError(`读取文件「${f.name}」失败（暂不支持拖入文件夹）`);
+      }
+    }
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded]);
+    }
+  };
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    await appendDomFiles(files);
+    e.target.value = "";
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    await appendDomFiles(files);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void appendDomFiles(files);
+    }
+  };
+
   const handleSend = async () => {
     const body = replyText.trim();
-    if (!body || sending) return;
+    if ((!body && attachments.length === 0) || sending) return;
+    const finalSubject =
+      sendMode === "new" ? customSubject.trim() || "(无主题)" : replySubject;
+    const finalBodyText =
+      body ||
+      (attachments.length > 0
+        ? `[附件] ${attachments.map((a) => a.filename).join(", ")}`
+        : "");
     setSending(true);
+    setAttachError(null);
     try {
       await onSendQuickReply({
         accountId: conversation.accountId,
         to: [conversation.peerEmail],
         cc: [],
         bcc: [],
-        subject: replySubject,
-        bodyText: body,
-        bodyHtml: body
+        subject: finalSubject,
+        bodyText: finalBodyText,
+        bodyHtml: finalBodyText
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
           .replace(/\n/g, "<br/>"),
-        attachments: [],
+        attachments,
       });
       setReplyText("");
+      setAttachments([]);
+      if (sendMode === "new") {
+        setCustomSubject("");
+      }
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
   };
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-[#F4F6F9] dark:bg-slate-950">
+    <main
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={(e) => void handleDrop(e)}
+      className="relative flex min-w-0 flex-1 flex-col bg-[#F4F6F9] dark:bg-slate-950"
+    >
+      {isDraggingFiles && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-blue-600/10 backdrop-blur-[1px]">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-blue-500 bg-white/95 px-8 py-6 text-blue-700 shadow-xl dark:bg-slate-900/95 dark:text-blue-300">
+            <Upload className="h-7 w-7" />
+            <p className="text-sm font-semibold">松开鼠标，添加为本条邮件附件</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              支持同时拖入多个文件（单文件上限 25 MB）
+            </p>
+          </div>
+        </div>
+      )}
       {/* 会话顶部栏 */}
       <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 py-3 md:px-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
@@ -583,36 +747,138 @@ export const ChatConversationPane: React.FC<ChatConversationPaneProps> = ({
         <div ref={bottomRef} />
       </div>
 
-      {/* 底部快速聊天回复栏 */}
+      {/* 底部快速聊天发送栏（支持 Re / 新邮件切换 & 拖拽/上传附件） */}
       <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="truncate">
-            回复主题：<span className="font-medium text-slate-700 dark:text-slate-300">{replySubject}</span>
-          </span>
-          <span className="shrink-0">Ctrl + Enter 发送</span>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          onChange={(e) => void handleFilesSelected(e)}
+          className="hidden"
+        />
+
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="inline-flex shrink-0 rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setSendMode("re")}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                  sendMode === "re"
+                    ? "bg-white text-blue-600 shadow-sm dark:bg-slate-700 dark:text-blue-300"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                }`}
+              >
+                Re 回复
+              </button>
+              <button
+                type="button"
+                onClick={() => setSendMode("new")}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                  sendMode === "new"
+                    ? "bg-white text-blue-600 shadow-sm dark:bg-slate-700 dark:text-blue-300"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                }`}
+              >
+                新邮件
+              </button>
+            </div>
+
+            {sendMode === "re" ? (
+              <span className="truncate">
+                主题：
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  {replySubject}
+                </span>
+              </span>
+            ) : (
+              <input
+                type="text"
+                value={customSubject}
+                onChange={(e) => setCustomSubject(e.target.value)}
+                placeholder="输入新邮件主题（留空默认无主题）"
+                className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+              />
+            )}
+          </div>
+          <span className="shrink-0">支持拖入附件 · Ctrl + Enter 发送</span>
         </div>
+
+        {attachError && (
+          <div className="mb-2 flex items-center justify-between rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300">
+            <span className="truncate">{attachError}</span>
+            <button
+              type="button"
+              onClick={() => setAttachError(null)}
+              className="ml-2 shrink-0 hover:opacity-80"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((att, idx) => (
+              <span
+                key={`${att.filename}-${idx}`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-200"
+              >
+                <Paperclip className="h-3 w-3 shrink-0" />
+                <span className="max-w-[180px] truncate">{att.filename}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  title="移除附件"
+                  className="rounded p-0.5 hover:bg-blue-200/70 dark:hover:bg-blue-900"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="flex items-end gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="上传附件（也可直接拖拽文件到会话区）"
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Paperclip className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              附件{attachments.length > 0 ? ` (${attachments.length})` : ""}
+            </span>
+          </button>
           <textarea
             rows={2}
             value={replyText}
             onChange={(e) => setReplyText(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
                 void handleSend();
               }
             }}
-            placeholder={`给 ${conversation.displayName} 发送消息（将通过 SMTP 邮件发出）...`}
+            placeholder={
+              sendMode === "new"
+                ? `给 ${conversation.displayName} 发送新邮件（支持拖入/粘贴附件）...`
+                : `回复 ${conversation.displayName}（支持拖入/粘贴附件）...`
+            }
             className="flex-1 resize-none rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800"
           />
           <button
             type="button"
-            disabled={!replyText.trim() || sending}
+            disabled={(!replyText.trim() && attachments.length === 0) || sending}
             onClick={() => void handleSend()}
             className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
-            {sending ? "发送中..." : "发送"}
+            {sending ? "发送中..." : sendMode === "new" ? "发新邮件" : "发送"}
           </button>
         </div>
       </div>

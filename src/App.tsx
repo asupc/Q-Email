@@ -122,6 +122,9 @@ export default function App() {
   const [chatDefaultPlain, setChatDefaultPlain] = useState<boolean>(
     () => localStorage.getItem("q-email-chat-default-plain") === "1"
   );
+  const [chatSendMode, setChatSendMode] = useState<"re" | "new">(
+    () => (localStorage.getItem("q-email-chat-send-mode") === "new" ? "new" : "re")
+  );
   const [readingFontSize, setReadingFontSize] = useState<ReadingFontSize>(
     () => (localStorage.getItem("q-email-font-size") as ReadingFontSize) || "md"
   );
@@ -189,6 +192,10 @@ export default function App() {
     if (patch.chatDefaultPlain !== undefined) {
       setChatDefaultPlain(patch.chatDefaultPlain);
       localStorage.setItem("q-email-chat-default-plain", patch.chatDefaultPlain ? "1" : "0");
+    }
+    if (patch.chatSendMode !== undefined) {
+      setChatSendMode(patch.chatSendMode);
+      localStorage.setItem("q-email-chat-send-mode", patch.chatSendMode);
     }
     if (patch.readingFontSize !== undefined) {
       setReadingFontSize(patch.readingFontSize);
@@ -1533,6 +1540,7 @@ export default function App() {
                 onDeleteMessage={(msg) => void handleDelete(msg)}
                 onDeleteConversation={(conv) => void handleDeleteConversation(conv)}
                 defaultPlainMode={chatDefaultPlain}
+                defaultSendMode={chatSendMode}
                 defaultRemoteImages={autoRemoteImages}
                 darkMode={darkMode}
                 fontSize={readingFontSize}
@@ -1716,6 +1724,7 @@ export default function App() {
             splitLayout,
             autoRemoteImages,
             chatDefaultPlain,
+            chatSendMode,
             readingFontSize,
             desktopNotify,
             snoozeHours,

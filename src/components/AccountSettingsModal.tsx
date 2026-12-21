@@ -42,6 +42,7 @@ export interface AppSettingsSnapshot {
   splitLayout: "right" | "bottom";
   autoRemoteImages: boolean;
   chatDefaultPlain: boolean;
+  chatSendMode: "re" | "new";
   readingFontSize: ReadingFontSize;
   desktopNotify: boolean;
   snoozeHours: number;
@@ -815,6 +816,41 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                     onChange={(e) => onUpdateSettings({ chatDefaultPlain: e.target.checked })}
                     className="h-4 w-4 rounded border-slate-300 text-blue-600"
                   />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-3 dark:border-slate-700">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      会话模式默认发送方式
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      控制会话底部输入框默认按 Re 回复上一封，还是以新邮件主题发送
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ chatSendMode: "re" })}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        settings.chatSendMode === "re"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      Re 回复
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ chatSendMode: "new" })}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        settings.chatSendMode === "new"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      新邮件
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
