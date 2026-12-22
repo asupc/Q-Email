@@ -865,7 +865,7 @@ export default function App() {
       pollingInFlightRef.current = true;
       try {
         for (const acc of accounts) {
-          await mailApi.syncAccount(acc.id).catch(() => {});
+          await mailApi.syncAccount(acc.id, 50, true).catch(() => {});
         }
         const cur = latestQueryStateRef.current;
         await cur.loadMessages(cur.selectedAccountId, cur.folderRole, cur.searchQuery);

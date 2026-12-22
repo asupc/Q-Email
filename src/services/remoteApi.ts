@@ -182,7 +182,7 @@ export async function loginRemoteServer(
 async function apiFetch<T>(
   path: string,
   init?: RequestInit,
-  options?: { isWrite?: boolean; timeoutMs?: number }
+  options?: { isWrite?: boolean; timeoutMs?: number; silent?: boolean }
 ): Promise<T> {
   if (options?.isWrite) {
     requireOnlineWrite();
@@ -202,7 +202,7 @@ async function apiFetch<T>(
   const controller = new AbortController();
   const timeoutMs = options?.timeoutMs ?? 15000;
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  const activityLabel = inferActivityLabel(path, init?.method || "GET");
+  const activityLabel = options?.silent ? null : inferActivityLabel(path, init?.method || "GET");
   const endActivity = activityLabel ? beginActivity(activityLabel) : null;
   let res: Response;
   try {
@@ -769,11 +769,11 @@ export const remoteMailApi = {
     if (!sess) return "";
     return `${sess.serverUrl}/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(filename)}?download=1&token=${encodeURIComponent(sess.token)}`;
   },
-  syncAccount: (accountId: string, limit = 50) =>
+  syncAccount: (accountId: string, limit = 50, silent = false) =>
     apiFetch<SyncReport>(
       `/accounts/${encodeURIComponent(accountId)}/sync?limit=${limit}`,
       { method: "POST" },
-      { isWrite: true, timeoutMs: 120000 }
+      { isWrite: true, timeoutMs: 120000, silent }
     ),
   syncAllHistory: (accountId: string, batchSize = 50) =>
     apiFetch<SyncReport>(

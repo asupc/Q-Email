@@ -5,7 +5,7 @@ import { subscribeActivity, type ActiveTask } from "../services/activityTracker"
 /**
  * 全局非阻塞加载提示组件：
  * - 顶部贴边细进度条（跟随当前皮肤色流动动画）
- * - 右下角轻量胶囊提示当前正在处理的服务端任务文案（超过 350ms 才显示，避免快速请求闪烁）
+ * - 右下角轻量胶囊提示当前正在处理的服务端任务文案（超过 400ms 才显示，避免快速请求闪烁）
  */
 export const GlobalActivityBar: React.FC = () => {
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
@@ -20,7 +20,7 @@ export const GlobalActivityBar: React.FC = () => {
           showTimer = window.setTimeout(() => {
             showTimer = null;
             setVisible(true);
-          }, 350);
+          }, 400);
         }
       } else {
         if (showTimer !== null) {

@@ -412,7 +412,7 @@ const localMailApi = {
     window.open(url, "_blank", "noopener,noreferrer");
   },
 
-  async syncAccount(accountId: string, limit = 50): Promise<SyncReport> {
+  async syncAccount(accountId: string, limit = 50, _silent = false): Promise<SyncReport> {
     if (isTauriRuntime()) {
       return invoke<SyncReport>("sync_account", { accountId, limit });
     }
