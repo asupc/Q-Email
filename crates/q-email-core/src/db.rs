@@ -403,6 +403,61 @@ impl MailDatabase {
         if tombstoned > 0 {
             return Ok(msg.id.clone());
         }
+        // 当真实 IMAP 同步拉回已发送邮件（uid < 1e12）时，清理发信瞬间写入的本地占位记录（uid >= 1e12），避免重复显示两条
+        if msg.folder_role == "sent" && msg.uid > 0 && msg.uid < 1_000_000_000_000 {
+            let norm_addr = |raw: &str| -> String {
+                let first = raw.split(&[',', ';'][..]).next().unwrap_or("").trim();
+                if let (Some(l), Some(r)) = (first.find('<'), first.find('>')) {
+                    if r > l + 1 {
+                        return first[l + 1..r].trim().to_ascii_lowercase();
+                    }
+                }
+                first.to_ascii_lowercase()
+            };
+            let target_to = norm_addr(&msg.to_recipients);
+            let target_ts = chrono::DateTime::parse_from_rfc3339(&msg.date_iso)
+                .ok()
+                .map(|d| d.timestamp());
+            let mut dup_ids: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, to_recipients, date_iso FROM messages WHERE account_id = ?1 AND folder_role = 'sent' AND uid >= 1000000000000 AND subject = ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![msg.account_id, msg.subject], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let (cand_id, cand_to, cand_date) = row;
+                        let to_match = target_to.is_empty()
+                            || norm_addr(&cand_to) == target_to
+                            || cand_to.to_ascii_lowercase().contains(&target_to);
+                        let time_match = match (
+                            target_ts,
+                            chrono::DateTime::parse_from_rfc3339(&cand_date)
+                                .ok()
+                                .map(|d| d.timestamp()),
+                        ) {
+                            (Some(a), Some(b)) => (a - b).abs() <= 900,
+                            _ => true,
+                        };
+                        if to_match && time_match {
+                            dup_ids.push(cand_id);
+                        }
+                    }
+                }
+            }
+            for dup_id in dup_ids {
+                let _ = conn.execute("DELETE FROM messages WHERE id = ?1", params![dup_id]);
+                let _ = conn.execute(
+                    "DELETE FROM messages_fts WHERE message_pk = ?1",
+                    params![dup_id],
+                );
+            }
+        }
+
         let attachments_json =
             serde_json::to_string(&msg.attachments).unwrap_or_else(|_| "[]".to_string());
 

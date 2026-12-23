@@ -71,6 +71,39 @@ function extractFirstEmail(raw: string): string {
   return candidate.trim().toLowerCase();
 }
 
+const LOCAL_SENT_UID_THRESHOLD = 1_000_000_000_000;
+
+/**
+ * 合并“发信瞬间本地占位记录（uid >= 1e12）”与“IMAP 同步回来的真实已发送记录（uid < 1e12）”：
+ * 若同账号、同主题、同收件人且时间差在 15 分钟以内，保留真实 IMAP 记录并剔除本地占位，彻底避免出现两条相同的已发消息。
+ */
+export function deduplicateSentMessages(list: EmailMessage[]): EmailMessage[] {
+  if (list.length <= 1) return list;
+  const realSent = list.filter(
+    (m) => m.folderRole === "sent" && m.uid > 0 && m.uid < LOCAL_SENT_UID_THRESHOLD
+  );
+  if (realSent.length === 0) return list;
+
+  return list.filter((m) => {
+    if (m.folderRole !== "sent" || m.uid < LOCAL_SENT_UID_THRESHOLD) return true;
+    const mTo = extractFirstEmail(m.toRecipients);
+    const mSubj = m.subject.trim();
+    const mTs = Date.parse(m.dateIso);
+    const hasRealDup = realSent.some((r) => {
+      if (r.accountId !== m.accountId) return false;
+      if (r.subject.trim() !== mSubj) return false;
+      const rTo = extractFirstEmail(r.toRecipients);
+      if (mTo && rTo && mTo !== rTo) return false;
+      const rTs = Date.parse(r.dateIso);
+      if (!Number.isNaN(mTs) && !Number.isNaN(rTs)) {
+        return Math.abs(rTs - mTs) <= 15 * 60 * 1000;
+      }
+      return true;
+    });
+    return !hasRealDup;
+  });
+}
+
 export function isOutgoingMessage(
   msg: EmailMessage,
   accountMap: Map<string, Account>
@@ -91,7 +124,8 @@ export function buildContactConversations(
 ): ContactConversation[] {
   const groups = new Map<string, EmailMessage[]>();
 
-  for (const msg of messages) {
+  const dedupedMessages = deduplicateSentMessages(messages);
+  for (const msg of dedupedMessages) {
     const outgoing = isOutgoingMessage(msg, accountMap);
     const peerEmail = outgoing
       ? extractFirstEmail(msg.toRecipients) || msg.fromEmail.trim().toLowerCase()

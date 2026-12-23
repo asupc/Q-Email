@@ -42,6 +42,7 @@ import { AddAccountModal } from "./components/AddAccountModal";
 import {
   ChatConversationPane,
   buildContactConversations,
+  deduplicateSentMessages,
   formatSmartDate,
   isOutgoingMessage,
   type ContactConversation,
@@ -350,7 +351,7 @@ export default function App() {
   }, [accounts]);
 
   const visibleMessages = useMemo(() => {
-    let list = messages;
+    let list = deduplicateSentMessages(messages);
     if (filterMode === "unread") list = list.filter((m) => !m.isRead);
     if (filterMode === "attachments") list = list.filter((m) => m.hasAttachments);
     return [...list].sort((a, b) => {
