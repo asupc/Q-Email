@@ -1210,11 +1210,28 @@ export default function App() {
 
   const handleSend = async (req: SendMailRequest) => {
     try {
-      await mailApi.sendEmail(req);
-      setStatusBanner("邮件已发送并归档至已发送");
-      if (folderRole === "sent") {
-        await loadMessages(selectedAccountId, folderRole, searchQuery);
+      const sentMsg = await mailApi.sendEmail(req);
+      const enriched: EmailMessage = {
+        ...sentMsg,
+        folderRole: sentMsg.folderRole || "sent",
+        isRead: true,
+        bodyText: sentMsg.bodyText || req.bodyText,
+        bodyHtml: sentMsg.bodyHtml || req.bodyHtml || null,
+        snippet: sentMsg.snippet || req.bodyText.slice(0, 120),
+        toRecipients: sentMsg.toRecipients || req.to.join(", "),
+      };
+      // 立即插入会话列表与当前已发送列表，无需等待重新同步
+      if (!selectedAccountId || selectedAccountId === enriched.accountId) {
+        setChatMessages((prev) =>
+          prev.some((m) => m.id === enriched.id) ? prev : [enriched, ...prev]
+        );
+        if (folderRole === "sent") {
+          setMessages((prev) =>
+            prev.some((m) => m.id === enriched.id) ? prev : [enriched, ...prev]
+          );
+        }
       }
+      setStatusBanner("邮件已发送并归档至已发送");
     } catch (err) {
       await refreshOutbox();
       setStatusBanner(err instanceof Error ? err.message : "发送失败，已转入离线待发队列");
